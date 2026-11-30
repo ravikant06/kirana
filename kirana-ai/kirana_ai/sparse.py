@@ -44,6 +44,16 @@ def tokenize(text: str) -> list[str]:
 
     `payment.failed` yields ["payment.failed", "payment", "failed"], so a
     query for either the full identifier or one word still matches.
+
+    Example:
+        "Opened rice cannot be returned. Unopened rice: return within 7 days."
+          -> ["opened", "rice", "cannot", "be", "returned", "unopened",
+              "rice", "return", "within", "7", "days"]
+
+    Deliberately simple, so what it misses is visible:
+      - no stemming: "returned" and "return" are different tokens;
+      - no stop words: "be" is kept (Qdrant's IDF makes common words count for little);
+      - ASCII only: "आटा 5kg" -> ["5kg"], "Café crème" -> ["caf", "cr", "me"].
     """
     tokens: list[str] = []
     for match in _TOKEN.findall(text.lower()):
@@ -75,6 +85,27 @@ def encode_documents(texts: list[str]) -> list[models.SparseVector]:
     """
     BM25-weight every chunk. Needs the whole corpus at once, because the
     length-normalisation term compares each chunk to the average length.
+
+    Example, two chunks (11 and 6 tokens, so avg_len = 8.5; K1 = 1.5, B = 0.75):
+        a = "Opened rice cannot be returned. Unopened rice: return within 7 days."
+        b = "Refunds use payment.failed events."
+
+        a -> {opened: 0.883, rice: 1.305, cannot: 0.883, be: 0.883, returned: 0.883,
+              unopened: 0.883, return: 0.883, within: 0.883, 7: 0.883, days: 0.883}
+        b -> {refunds: 1.153, use: 1.153, payment.failed: 1.153, payment: 1.153,
+              failed: 1.153, events: 1.153}
+
+      "rice" appears twice, so it weighs more than a single mention, but less than
+      double (saturation). Single mentions in b weigh more than in a because b is
+      the shorter chunk (length norm).
+
+      Stored in Qdrant as integer indices (crc32 of each token), not words:
+        a -> SparseVector(indices=[760620891, 1417472535, 927803133, ...],
+                          values=[0.883, 1.305, 0.883, ...])
+
+    avg_len is the average of THIS call's texts, not of the whole collection. The
+    worker passes one document's chunks; catalog and memory pass a single text, so
+    len / avg_len is always 1 for them and B has no effect.
     """
     tokenised = [tokenize(text) for text in texts]
     lengths = [len(tokens) for tokens in tokenised]
@@ -99,6 +130,12 @@ def encode_query(text: str) -> models.SparseVector:
     Scoring is the dot product of query and document vectors, so the document
     side already carries the BM25 weight; the query side only needs to say
     "this term is present". Qdrant then multiplies in IDF.
+
+    Example:
+        "return rice" -> SparseVector(indices=[664682255, 1417472535], values=[1.0, 1.0])
+
+      Against chunk a above: score = IDF(return)·0.883 + IDF(rice)·1.305.
+      "returned" in a adds nothing: without stemming it is another token.
     """
     tokens = set(tokenize(text))
     return _to_sparse({token: 1.0 for token in tokens})
