@@ -1,0 +1,65 @@
+# Kafka lab: a 3-broker cluster for experiments, separate from the app's single broker.
+#
+#   docker compose -f infra/kafka-lab/docker-compose.yml up -d     # start (about 10 s)
+#   docker compose -f infra/kafka-lab/docker-compose.yml stop kafka-2   # take one broker away
+#   docker compose -f infra/kafka-lab/docker-compose.yml down      # stop and WIPE everything
+#
+# Each node is both a broker and a KRaft controller (3 voters: the cluster survives losing one
+# node, not two). From the laptop: localhost:19092, 19093, 19094. Kafka UI: http://localhost:8086
+# No volumes on purpose: `stop`/`start` keeps a broker's data, `down` gives a clean lab.
+name: kirana-kafka-lab
+
+x-kafka-env: &kafka-env
+  # Every node of one cluster has the same id (any base64 UUID).
+  CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  # Three copies of everything, including the consumer offsets topic. A write with acks=all
+  # needs at least 2 copies in sync.
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  # A follower that hasn't caught up for 10 s leaves the ISR (default 30 s; shorter to watch it).
+  KAFKA_REPLICA_LAG_TIME_MAX_MS: 10000
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+services:
+  kafka-1:
+    image: apache/kafka:4.1.2
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9092,EXTERNAL://localhost:19092
+    ports: ["19092:9094"]
+
+  kafka-2:
+    image: apache/kafka:4.1.2
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:19093
+    ports: ["19093:9094"]
+
+  kafka-3:
+    image: apache/kafka:4.1.2
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:19094
+    ports: ["19094:9094"]
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:v1.3.0
+    environment:
+      KAFKA_CLUSTERS_0_NAME: kafka-lab
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+    ports: ["8086:8080"]
+    depends_on: [kafka-1, kafka-2, kafka-3]
