@@ -431,8 +431,52 @@ token exists for 2 minutes, after the shopper's click, for one action. Rules: na
 exchange, the subject token must have been issued for the client. Costs: one more call per turn (the
 exchange), and a client secret to manage.
 
+## Learning tools
+
+**D75. A separate 3-broker Kafka lab with two small scripts.** (Ravi) Partition and consumer-group
+experiments run outside the app: `infra/kafka-lab/` (3 KRaft nodes on 19092-19094, Kafka UI on 8086,
+no volumes), `producer.py` (keyed messages; prints the partition each one landed on) and
+`consumer.py` (prints the partitions it owns and what it reads). Kept deliberately short so they
+can be read in a minute. The app's single broker is untouched. The scripts use librdkafka
+(`confluent-kafka`) set to the Java client's murmur2 partitioner, so a key lands where the backend
+would put it. Cost: 3 more containers while it runs.
+
+## Stages 10–11 (Docker and Kubernetes)
+
+**D76. No Stage 8 (distributed locking).** (Ravi) Learning Docker and Kubernetes comes next.
+The problem Stage 8 would have solved (8 `@Scheduled` jobs run on every instance) is handled by
+D79 instead of by locks. Cost: distributed locks, lock expiry and lease renewal are not built or
+measured (the refund jobs' row lease from Stage 6 is the closest thing).
+
+**D77. The backend stays one app; no Stage 9 split.** (Ravi) The system runs as five deployable
+parts: backend (Spring Boot), frontend (static files served by nginx: a deployable, not a
+service), kirana-ai (Python: API, ingest worker, catalog consumer), payment-mock and
+warehouse-mock (stand-ins for outside companies). "Place order" stays one local transaction
+(TX-1). Cost: the problems service boundaries cause (sagas across services, data ownership,
+calls between many services) are met only between kirana-ai and the backend.
+
+**D78. Postgres, Kafka, Redis, MinIO and Qdrant stay in docker-compose.** (Ravi) The cluster runs
+only our five parts. Compose plays the managed cloud services (RDS, MSK, ElastiCache, S3) that
+real teams run outside Kubernetes. Pods reach them over the network. Cost: no hands-on
+StatefulSets or PersistentVolumeClaims.
+
+**D79. The backend runs as two Deployments from one image: web and worker.** (Ravi) `backend-web`
+serves HTTP and scales to N with the scheduled jobs switched off by config. `backend-worker` runs
+the 8 jobs (outbox relay, reconciler, expiry, re-check, refund retry and poll, two cleanups) with
+1 replica and `strategy: Recreate`, so two copies never overlap, not even during a deploy. One
+relay also keeps one order's events in order (`flows.md` §6). On the Mac, one process does both,
+as today. Cost: no jobs run for the ~10–20 s a worker deploy takes; the worker is one pod
+(Kubernetes restarts it, but jobs pause while it's down).
+
+**D80. Today's local way of running stays the default.** The backend, frontend and kirana-ai keep
+running on the Mac against compose. Containers and the cluster are extra ways to run the same
+code: settings come from environment variables whose defaults are today's `localhost` values,
+and the app's compose containers start only with a compose profile. Only one copy of the app runs
+at a time, because all modes share one Postgres, Kafka and Redis (two copies would run the jobs
+twice and split the consumer groups). Local cluster: kind.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.
 - Category hierarchy, only if a feature needs it.
-- Stale `PENDING` image cleanup job, Stage 8.
+- Stale `PENDING` image cleanup job (was Stage 8; it would be one more worker job, D79).

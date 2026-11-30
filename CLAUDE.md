@@ -26,7 +26,7 @@ introduced only when the application has a real problem that motivates it.
 
 - `docs/roadmap.md`: all 14 stages and the learning method. The destination, not a
   task list: only the current stage is planned in detail (below).
-- `docs/decisions.md`: every design decision so far (D1–D71), why, and its cost.
+- `docs/decisions.md`: every design decision so far (D1–D80), why, and its cost.
   These are settled. Do not reverse one without raising it with Ravi.
 - `docs/api-contract.md`: the API the frontend expects. The backend must satisfy it.
 - `backend/src/main/resources/db/migration/V1__init_schema.sql`: the schema.
@@ -81,40 +81,52 @@ Each package has a `package-info.java` stating its rules. Follow them.
   fresh, never stored.
 - Keep changes small and reviewable: one milestone at a time, not everything at once.
 
-## Stage 7 plan (current stage): idempotency at the API edge
+## Stages 10–11 plan (current stage): Docker and Kubernetes
 
-Stages 1–6 are complete (D1–D68). Stage 6 (Kafka: outbox, webhooks, refund and fulfilment
-consumers, dead-letter topics) is summarized in `docs/stage-6.md` ("Stage 6 wrap-up").
-Internal flows already de-duplicate by their own ids (event ids, payment ids, order ids,
-conditional updates). The gap is Kirana's own HTTP API: a client retry carries no identity.
+Stages 1–7 are complete (D1–D71; Stage 7 summary in `docs/stage-7.md` §7e). Ravi skipped
+Stage 8 (D76) and Stage 9 (D77). Ravi starts from zero in Docker and Kubernetes; the goal is
+engineer-level Kubernetes. Teach one concept per milestone, starting from the simplest part
+(warehouse-mock), and have Ravi type the `docker` / `kubectl` commands himself before any
+shortcut tools.
 
-- **P1** a retried "Place order" can't get its answer back (409 "Cart is empty"; the order exists).
-- **P2** a retried "Add to cart" adds twice (`addOrIncrement`).
-- **P3** a retried cancel gets 409 instead of the first result.
+Settled (Ravi):
+- Five deployable parts: backend, frontend (static, nginx), kirana-ai (API + ingest worker +
+  catalog consumer + setup Jobs), payment-mock, warehouse-mock (D77).
+- Postgres, Kafka, Redis, MinIO, Qdrant stay in docker-compose, as managed-service stand-ins (D78).
+- Backend = `backend-web` (N replicas, no jobs) + `backend-worker` (1 replica, `Recreate`,
+  the 8 jobs), one image (D79).
+- Today's way of running (app on the Mac, databases in compose) stays the default; config via
+  env vars with `localhost` defaults; app containers behind a compose profile; one running copy
+  of the app at a time (D80). Cluster: kind.
 
-Steps, each reported to Ravi in `docs/stage-7.md` (what, why, new code, flow diagrams):
+Milestones, each reported to Ravi in `docs/stage-10.md`:
 
-- **7a** ✅ Reproduce P1–P3: a script whose response is delayed on the way back (Toxiproxy in
-  front of the API), so the client times out after the server did the work, then retries.
-- **7b** ✅ Idempotency keys in Postgres: `Idempotency-Key` header **required** on
-  `POST /cart/items`, `POST /orders`, `POST /orders/{id}/payment`, `POST /orders/{id}/cancel`
-  (400 without it). Table `idempotency_keys` (user, key, endpoint, request hash, status,
-  stored response). Saved in the same transaction as the change. Same key → stored response
-  replayed; same key, different request → 422; first request still running → 409 + Retry-After.
-  Keys kept 24 h, then cleaned up.
-- **7c** ✅ Every client updated: frontend (one key per user action, reused on retry), perf
-  scripts, tests, curl examples in docs and the API contract. No compatibility mode.
-- **7d** ✅ Redis implementation behind a switch, for comparison: measure it, then break it
-  (Redis down, crash between steps) to show why Postgres stays the source of truth.
-- **7e** ✅ The full picture: Stage 6's consumer idempotency in the same framework; Kafka's
-  idempotent producer and transactions (why exactly-once doesn't reach Postgres or a gateway);
-  limits (key scope, retention, non-deterministic responses).
+Part A, Docker:
+- **A1** Containers you already run: image vs container, ports, volumes, `ps/logs/exec/inspect`.
+  Experiment: remove the Postgres container, then its volume. No code.
+- **A2** Backend image: read the mocks' Dockerfiles, then a multi-stage Dockerfile for Spring
+  Boot. Layers, build cache, image size.
+- **A3** Images for the frontend (nginx) and kirana-ai (one image, several commands).
+- **A4** The whole app in compose (behind a profile): container networking and DNS, "localhost"
+  inside a container, env-var config, health checks, start order. Expected breakages: Kafka's
+  advertised listener, MinIO presigned URL host, payment-mock's webhook URL.
 
-Decisions (Ravi): recommended set, except the key is required (no optional mode) and every
-client is fixed (D69). Built: D70 (client retries), D71 (Postgres stays; Redis measured and broken).
-
-**Stage 7 done** (summary and open problems: `docs/stage-7.md` §7e). Next: wrap up with Ravi and
-plan Stage 8 (distributed locking), then replace this section with that plan.
+Part B, Kubernetes:
+- **B1** kind cluster (1 control plane + 2 workers), kubectl, namespaces; warehouse-mock as a bare
+  Pod; `port-forward`; delete it. Choice: getting images in (`kind load` or a local registry).
+- **B2** Deployment and ReplicaSet: self-healing, labels, scaling. Experiment: payment-mock at 2
+  replicas breaks checkout (state in memory). Proposed: mocks pinned to 1, `external` namespace.
+- **B3** Services and DNS; a Service pointing at the compose databases outside the cluster.
+- **B4** ConfigMap and Secret for the backend.
+- **B5** backend-web + backend-worker (D79). Experiment: web at 3, jobs only in the worker.
+- **B6** Probes (Actuator liveness/readiness), requests/limits, JVM memory; debugging drills:
+  OOMKilled, CrashLoopBackOff, ImagePullBackOff, Pending.
+- **B7** Gateway API: `/` → frontend, `/api` → backend-web, `/ai` → kirana-ai; the shop works in
+  the browser through the cluster.
+- **B8** Rolling updates under load, graceful shutdown, `rollout undo`, Flyway with old and new
+  pods on one schema.
+- **B9** metrics-server + HPA with the perf scripts; kirana-ai consumers vs Kafka partitions.
+- **B10** (optional) Kustomize overlays.
 
 ## Do not jump ahead
 

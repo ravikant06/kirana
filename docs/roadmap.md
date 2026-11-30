@@ -235,7 +235,10 @@ Implement idempotency keys. Explain:
 - idempotent Kafka consumers
 - limitations and trade-offs
 
-## Stage 8: Distributed locking
+## Stage 8: Distributed locking (skipped, D76)
+
+Ravi skipped this stage. The jobs it would protect run in a single worker pod instead (D79).
+Kept below for reference.
 
 Create a scheduled or background job that can accidentally run on multiple application
 instances. (Candidate from Stage 1: the cleanup of abandoned `PENDING` images.)
@@ -252,7 +255,10 @@ Then introduce:
 
 With failure experiments for each.
 
-## Stage 9: Split into services
+## Stage 9: Split into services (skipped, D77)
+
+Ravi kept the backend as one app. The deployable parts are backend, frontend, kirana-ai,
+payment-mock and warehouse-mock. Kept below for reference.
 
 Only after the monolith is understood, gradually extract services such as:
 
@@ -275,6 +281,9 @@ Do not create unnecessary services. Explain the problems service boundaries intr
 (Expected from decision D10: layer-based packages will reveal cross-domain coupling here.)
 
 ## Stage 10: Docker
+
+Stages 10 and 11 run as one stage. Its milestones (A1–A4, B1–B10) are planned in `CLAUDE.md`
+and reported in `docs/stage-10.md`. The databases stay in docker-compose (D78).
 
 Containerize the application and infrastructure using:
 
