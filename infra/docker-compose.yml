@@ -1,10 +1,36 @@
-# Local dependencies only: Postgres, MinIO, Redis, and Qdrant (AI track, kirana-ai/).
-# Our own app (backend, frontend) runs directly on your machine in Stage 1.
-# Containerizing the app itself is Stage 10.
+# Kirana's local infra (Postgres, MinIO, Redis, Kafka, Qdrant, mocks, Toxiproxy) and, behind the
+# "app" profile, Kirana itself from its images (Stage 10, A4).
 #
-#   cd infra && docker compose up -d
+#   cd infra && docker compose up -d                  # infra only (the default, D80): the app
+#                                                     # runs on the Mac via infra.py, as before
+#   cd infra && docker compose --profile app up -d    # infra + the app from images
+#   cd infra && docker compose --profile app build    # (re)build the app images
+#
+# Only one copy of the app at a time (D80). The app containers publish the same host ports as the
+# Mac processes (8080, 5173, 8000), so starting both fails with "port is already allocated".
 #
 name: kirana
+
+# Settings shared by the three kirana-ai containers (one image, three commands). "x-" blocks are
+# ignored by compose; "&kirana-ai" names this one so services can reuse it with "<<: *kirana-ai".
+x-kirana-ai: &kirana-ai
+  profiles: [app]
+  image: kirana-ai:dev
+  build: ../kirana-ai
+  # The Gemini key comes from kirana-ai/.env at start, never from the image.
+  env_file: ../kirana-ai/.env
+  # "environment" wins over env_file. Every localhost default becomes a compose service name.
+  environment:
+    DATABASE_URL: postgresql+psycopg://kirana_ai:kirana_ai@postgres:5432/kirana
+    QDRANT_URL: http://qdrant:6333
+    KAFKA_BOOTSTRAP: kafka:9092
+    KIRANA_API_URL: http://backend:8080
+    MINIO_ENDPOINT: minio:9000                # what kirana-ai calls
+    MINIO_PUBLIC_URL: http://localhost:9000   # what the browser uses (it runs on the Mac)
+  depends_on:
+    postgres: { condition: service_healthy }
+    backend: { condition: service_healthy }
+  restart: unless-stopped
 
 services:
   postgres:
@@ -158,6 +184,79 @@ services:
       - "6336:6334"   # gRPC
     volumes:
       - qdrant-data:/qdrant/storage
+
+  # ---- Kirana itself, from its images (profile "app", Stage 10 A4) ------------------------
+  # Same code as on the Mac. Only the addresses change: inside a container "localhost" is the
+  # container itself, so every dependency is reached by its compose service name instead.
+
+  backend:
+    profiles: [app]
+    image: kirana-backend:dev
+    build: ../backend
+    environment:
+      DB_HOST: postgres
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"                         # the container port; 6380 exists only on the Mac
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092        # Kafka's listener for containers
+      STORAGE_API_ENDPOINT: http://minio:9000    # what the backend calls
+      # STORAGE_ENDPOINT stays http://localhost:9000: signed image URLs are for the browser.
+      PAYMENT_MOCK_URL: http://payment-mock:8090
+      WAREHOUSE_URL: http://warehouse-mock:8091
+    # Real Razorpay keys, if set, stay in backend/.env and arrive at start, never in the image.
+    env_file:
+      - path: ../backend/.env
+        required: false
+    ports:
+      # Published as 8080, like the Mac process: payment-mock's webhooks (host.docker.internal:8080)
+      # and Toxiproxy's API route reach whichever copy is running.
+      - "8080:8080"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      kafka: { condition: service_started }
+    healthcheck:
+      # Healthy = Spring is up and reached Postgres and Redis. Others wait on this.
+      test: ["CMD", "curl", "-fs", "http://localhost:8080/actuator/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  ai-api:
+    <<: *kirana-ai
+    # The image's default command: the FastAPI app on :8000.
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ai-worker:
+    <<: *kirana-ai
+    command: ["python", "-m", "kirana_ai.worker"]    # KB ingest: kb.documents.v1 → Qdrant
+
+  ai-catalog:
+    <<: *kirana-ai
+    command: ["python", "-m", "kirana_ai.catalog"]   # product index: catalog.v1 → Qdrant
+
+  frontend:
+    profiles: [app]
+    image: kirana-frontend:dev
+    build: ../frontend
+    environment:
+      # nginx forwards /api and /ai here (frontend/nginx.conf.template).
+      BACKEND_URL: http://backend:8080
+      AI_URL: http://ai-api:8000
+    ports:
+      - "5173:80"    # same address as Vite on the Mac: http://localhost:5173
+    depends_on:
+      # nginx looks these names up once, at start; they must exist by then.
+      backend: { condition: service_healthy }
+      ai-api: { condition: service_healthy }
+    restart: unless-stopped
 
 volumes:
   pgdata:

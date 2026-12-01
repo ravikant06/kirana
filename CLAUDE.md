@@ -38,7 +38,7 @@ introduced only when the application has a real problem that motivates it.
 
     backend/    Spring Boot 4.0.x, Java 21, Maven, Hibernate 7, Flyway, Postgres 17, MinIO SDK
     frontend/   React + Vite (done; change only if the contract changes)
-    infra/      docker-compose.yml: Postgres + MinIO (pgsty/minio fork) + Redis 8 (port 6380) + payment-mock (8090) + Toxiproxy (8474) + Kafka (9094) + Kafka UI (8085) + warehouse-mock (8091)
+    infra/      docker-compose.yml: Postgres + MinIO (pgsty/minio fork) + Redis 8 (port 6380) + payment-mock (8090) + Toxiproxy (8474) + Kafka (9094) + Kafka UI (8085) + warehouse-mock (8091); profile `app` adds the app from its images (backend, frontend, ai-api, ai-worker, ai-catalog)
     docs/       decisions, API contract, concepts learned
 
 Packages are organized **by layer** (decision D10) under `com.kirana`: `controller`,
@@ -102,12 +102,12 @@ Settled (Ravi):
 Milestones, each reported to Ravi in `docs/stage-10.md`:
 
 Part A, Docker:
-- **A1** Containers you already run: image vs container, ports, volumes, `ps/logs/exec/inspect`.
+- **A1** ✅ Containers you already run: image vs container, ports, volumes, `ps/logs/exec/inspect`.
   Experiment: remove the Postgres container, then its volume. No code.
-- **A2** Backend image: read the mocks' Dockerfiles, then a multi-stage Dockerfile for Spring
+- **A2** ✅ Backend image: read the mocks' Dockerfiles, then a multi-stage Dockerfile for Spring
   Boot. Layers, build cache, image size.
-- **A3** Images for the frontend (nginx) and kirana-ai (one image, several commands).
-- **A4** The whole app in compose (behind a profile): container networking and DNS, "localhost"
+- **A3** ✅ Images for the frontend (nginx) and kirana-ai (one image, several commands).
+- **A4** ✅ The whole app in compose (behind a profile): container networking and DNS, "localhost"
   inside a container, env-var config, health checks, start order. Expected breakages: Kafka's
   advertised listener, MinIO presigned URL host, payment-mock's webhook URL.
 

@@ -20,6 +20,19 @@ Usage (from the repo root, or from infra/):
     python3 infra/infra.py logs backend               # last 40 log lines   (-n 200 for more)
     python3 infra/infra.py logs kafka -n 100          # docker servers: docker compose logs
 
+The app (backend, frontend, ai-api, ai-worker, ai-catalog) runs on the Mac by default, or from its
+images in containers with --docker (Stage 10, A4: compose profile "app"):
+
+    python3 infra/infra.py start app --docker         # the whole app from its images
+    python3 infra/infra.py restart backend --docker   # rebuild the image from your code, recreate,
+                                                      # (stops the Mac copy first if there is one)
+    python3 infra/infra.py restart backend            # restarts it where it runs now
+    python3 infra/infra.py stop app                   # stops it wherever it runs
+    python3 infra/infra.py restart-all --docker       # infra + the app in containers
+
+status shows WHERE each app server runs: host (Mac), docker (container), or both, which is an
+error: two copies share one Postgres, Kafka and Redis (D80). `start` refuses to start a second copy.
+
 Servers (name: where it runs, what is checked):
     postgres        docker   container health (pg_isready)       :5432
     minio           docker   GET /minio/health/live               :9000 (console :9001)
@@ -37,7 +50,7 @@ Servers (name: where it runs, what is checked):
     ai-catalog      host     process          (Kafka catalog.v1 -> product index)
 
 Groups: infra (postgres minio redis kafka kafka-ui qdrant toxiproxy), mocks, docker (infra + mocks),
-        kirana (backend frontend), kirana-ai (ai-api ai-worker ai-catalog), host, all.
+        kirana (backend frontend), kirana-ai (ai-api ai-worker ai-catalog), app (= host), all.
 
 Host servers started by this script run in the background; their output goes to
 infra/data/logs/<name>.log. A server you started yourself in a terminal is found and stopped
@@ -55,7 +68,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -137,7 +150,11 @@ GROUPS = {
 }
 GROUPS["docker"] = GROUPS["infra"] + GROUPS["mocks"]
 GROUPS["host"] = GROUPS["kirana"] + GROUPS["kirana-ai"]
+GROUPS["app"] = GROUPS["host"]
 GROUPS["all"] = GROUPS["docker"] + GROUPS["host"]
+# App servers can also run as containers: compose services of the same name, profile "app".
+APP = set(GROUPS["app"])
+APP_PROFILE = ("--profile", "app")
 # Start order for host servers: the backend first (the AI service and workers call it), the UI last.
 HOST_ORDER = ["backend", "ai-api", "ai-worker", "ai-catalog", "frontend"]
 
@@ -198,17 +215,34 @@ def docker_states() -> dict[str, dict]:
     return {r["Service"]: r for r in rows}
 
 
+def _docker_process(pid: int) -> bool:
+    """Docker Desktop's port forwarder (com.docker.backend) listens on every published port."""
+    comm = sh(["ps", "-o", "comm=", "-p", str(pid)]).stdout
+    return any(x in comm for x in ("Docker.app", "com.docker", "vpnkit"))
+
+
 def pids_for(s: Server) -> list[int]:
-    """Processes of a host server: whatever listens on its port, plus command-line matches."""
+    """Processes of a host server: whatever listens on its port, plus command-line matches.
+    Docker's own forwarder is skipped: when the server runs in a container, Docker holds the port."""
     pids = set()
     if s.port:
         out = sh(["lsof", "-tiTCP:%d" % s.port, "-sTCP:LISTEN"]).stdout
-        pids |= {int(p) for p in out.split()}
+        pids |= {int(p) for p in out.split() if not _docker_process(int(p))}
     for pattern in s.patterns:
         out = sh(["pgrep", "-f", "--", pattern]).stdout      # "--": a pattern may start with "-"
         pids |= {int(p) for p in out.split()}
     pids.discard(os.getpid())
     return sorted(pids)
+
+
+def container_running(name: str, docker: dict | None) -> bool:
+    row = (docker or {}).get(name)
+    return bool(row) and row.get("State") == "running"
+
+
+def as_container(s: Server) -> Server:
+    """An app server seen as its container: probed through docker, like the infra."""
+    return replace(s, where="docker")
 
 
 def uptime(pid: int) -> str:
@@ -264,12 +298,18 @@ def cmd_status(names: list[str]) -> int:
     bad = 0
     for name in expand(names):
         s = SERVERS[name]
-        state, ok, health, extra = probe(s, docker)
-        mark = color("●", GREEN) if ok else color("●", RED if state != "running" else YELLOW)
+        where = s.where
+        if name in APP and container_running(name, docker):
+            where = "both" if pids_for(s) else "docker"
+        state, ok, health, extra = probe(as_container(s) if where == "docker" else s, docker)
+        if where == "both":
+            ok, health = False, "2 copies! stop one"
+        mark = color("●", GREEN) if ok else color("●", RED if state != "running" or where == "both" else YELLOW)
         bad += not ok
         port = str(s.port or "-")
-        detail = "  ".join(x for x in (extra, color(s.note, DIM) if s.note else "") if x)
-        print(f"{mark} {name:15} {s.where:7} {state:9} {health[:22]:22} {port:6} {detail}")
+        note = "nginx" if name == "frontend" and where == "docker" else s.note   # Vite only on the Mac
+        detail = "  ".join(x for x in (extra, color(note, DIM) if note else "") if x)
+        print(f"{mark} {name:15} {where:7} {state:9} {health[:22]:22} {port:6} {detail}")
     print(f"\n{color('all healthy', GREEN) if not bad else color(f'{bad} not healthy', RED)}")
     return 1 if bad else 0
 
@@ -336,6 +376,20 @@ def start_host(s: Server) -> None:
     print(f"  {s.name}: {color('up', GREEN) if healthy else color('NOT healthy yet', RED)}  ({where})")
 
 
+def start_containers(names: list[str], recreate: bool = False) -> None:
+    """App servers from their images (compose profile "app"). recreate: rebuild the images from the
+    current code first, like a host restart picks up the current code."""
+    if not names:
+        return
+    flags = ["--build", "--force-recreate"] if recreate else []
+    print(f"docker: {'rebuild + recreate' if recreate else 'start'} {', '.join(names)} (profile app)")
+    compose(*APP_PROFILE, "up", "-d", *flags, *names, capture=False)
+    for name in names:
+        ok = wait_healthy(as_container(SERVERS[name]), 180 if name == "backend" else 90)
+        print(f"  {name}: {color('up (container)', GREEN) if ok else color('NOT healthy', RED)}"
+              f"  (logs: infra.py logs {name})")
+
+
 def restart_docker(names: list[str]) -> None:
     if not names:
         return
@@ -346,17 +400,30 @@ def restart_docker(names: list[str]) -> None:
         print(f"  {name}: {color('healthy', GREEN) if ok else color('NOT healthy', RED)}")
 
 
-def cmd_restart(names: list[str]) -> None:
+def stop_containers(names: list[str]) -> None:
+    if names:
+        compose(*APP_PROFILE, "stop", *names, capture=False)
+
+
+def cmd_restart(names: list[str], use_docker: bool = False) -> None:
+    """App servers restart where they run now; --docker moves them into containers."""
     targets = expand(names)
     restart_docker([n for n in targets if SERVERS[n].where == "docker"])
-    host = [n for n in HOST_ORDER if n in targets]
+    states = docker_states()
+    app = [n for n in HOST_ORDER if n in targets]
+    to_docker = [n for n in app if use_docker or container_running(n, states)]
+    host = [n for n in app if n not in to_docker]
+    for name in reversed(to_docker):         # moving to a container: the Mac copy goes first (D80)
+        if pids_for(SERVERS[name]):
+            stop_host(SERVERS[name])
+    start_containers(to_docker, recreate=True)
     for name in reversed(host):              # stop in reverse dependency order
         stop_host(SERVERS[name])
     for name in host:                        # start in dependency order
         start_host(SERVERS[name])
 
 
-def cmd_restart_all() -> None:
+def cmd_restart_all(use_docker: bool = False) -> None:
     print("docker: rebuilding every image and recreating every container")
     compose("up", "-d", "--build", "--force-recreate", capture=False)
     for name in GROUPS["docker"]:
@@ -364,25 +431,49 @@ def cmd_restart_all() -> None:
         print(f"  {name}: {color('healthy', GREEN) if ok else color('NOT healthy', RED)}")
     for name in reversed(HOST_ORDER):
         stop_host(SERVERS[name])
-    for name in HOST_ORDER:
-        start_host(SERVERS[name])
+    if use_docker:
+        start_containers(HOST_ORDER, recreate=True)
+    else:
+        states = docker_states()
+        stop_containers([n for n in HOST_ORDER if container_running(n, states)])
+        for name in HOST_ORDER:
+            start_host(SERVERS[name])
     print()
     cmd_status(["all"])
 
 
-def cmd_start(names: list[str]) -> None:
+def cmd_start(names: list[str], use_docker: bool = False) -> None:
     targets = expand(names)
     docker = [n for n in targets if SERVERS[n].where == "docker"]
     if docker:
         compose("up", "-d", *docker, capture=False)
-    for name in [n for n in HOST_ORDER if n in targets]:
+    states = docker_states()
+    app = [n for n in HOST_ORDER if n in targets]
+    if use_docker:
+        clash = [n for n in app if pids_for(SERVERS[n])]
+        for name in clash:
+            print(f"  {name}: {color('running on the Mac', RED)}; stop it first "
+                  f"(infra.py stop {name}) or use restart --docker (one copy at a time, D80)")
+        start_containers([n for n in app if n not in clash and not container_running(n, states)])
+        return
+    for name in app:
+        if container_running(name, states):
+            print(f"  {name}: {color('running in a container', RED)}; stop it first "
+                  f"(infra.py stop {name}) or use restart (one copy at a time, D80)")
+            continue
         start_host(SERVERS[name])
 
 
 def cmd_stop(names: list[str]) -> None:
+    """Stops each server wherever it runs: Mac process, container, or both."""
     targets = expand(names)
-    for name in [n for n in reversed(HOST_ORDER) if n in targets]:
-        stop_host(SERVERS[name])
+    states = docker_states()
+    app = [n for n in reversed(HOST_ORDER) if n in targets]
+    containers = [n for n in app if container_running(n, states)]
+    for name in app:
+        if pids_for(SERVERS[name]) or name not in containers:
+            stop_host(SERVERS[name])
+    stop_containers(containers)
     docker = [n for n in targets if SERVERS[n].where == "docker"]
     if docker:
         compose("stop", *docker, capture=False)
@@ -390,6 +481,11 @@ def cmd_stop(names: list[str]) -> None:
 
 def cmd_logs(name: str, lines: int) -> None:
     s = SERVERS.get(name) or sys.exit(f"unknown server: {name}")
+    if s.name in APP:
+        # The container's log when it runs there (or when the Mac never logged to infra/data/logs).
+        states = docker_states()
+        if container_running(name, states) or (name in states and not (LOGS / f"{name}.log").exists()):
+            s = as_container(s)
     if s.where == "docker":
         compose("logs", "--tail", str(lines), name, capture=False)
         return
@@ -402,10 +498,14 @@ def cmd_logs(name: str, lines: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    docker_help = "run the app servers in containers, from their images (compose profile app)"
     for name in ("status", "restart", "start", "stop"):
         p = sub.add_parser(name)
         p.add_argument("names", nargs="*", help="servers or groups (default for status: all)")
-    sub.add_parser("restart-all", help="rebuild all images, recreate all containers, restart host servers")
+        if name in ("restart", "start"):
+            p.add_argument("--docker", action="store_true", help=docker_help)
+    p_all = sub.add_parser("restart-all", help="rebuild all images, recreate all containers, restart host servers")
+    p_all.add_argument("--docker", action="store_true", help=docker_help)
     p_logs = sub.add_parser("logs")
     p_logs.add_argument("name")
     p_logs.add_argument("-n", type=int, default=40)
@@ -415,10 +515,12 @@ def main() -> None:
         sys.exit(cmd_status(args.names))
     if args.command in ("restart", "start", "stop") and not args.names:
         sys.exit(f"say what to {args.command}, e.g. `infra.py {args.command} kirana-ai` (or use restart-all)")
-    {"restart": cmd_restart, "start": cmd_start, "stop": cmd_stop}.get(args.command, lambda _: None)(
-        getattr(args, "names", []))
+    if args.command in ("restart", "start"):
+        {"restart": cmd_restart, "start": cmd_start}[args.command](args.names, args.docker)
+    if args.command == "stop":
+        cmd_stop(args.names)
     if args.command == "restart-all":
-        cmd_restart_all()
+        cmd_restart_all(args.docker)
     if args.command == "logs":
         cmd_logs(args.name, args.n)
 

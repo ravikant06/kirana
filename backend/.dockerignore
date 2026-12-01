@@ -1,0 +1,8 @@
+# Files that never go into the build context (what `docker build` sends to the Docker daemon).
+# .env holds real Razorpay keys: it must never end up inside an image.
+.env
+target/
+logs/
+.idea/
+*.iml
+.vscode/

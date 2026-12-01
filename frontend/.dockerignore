@@ -1,0 +1,4 @@
+# Built inside the image from package-lock.json; never copied from the Mac.
+node_modules/
+dist/
+.env*

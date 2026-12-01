@@ -1,0 +1,29 @@
+# nginx does in the image what the Vite dev server does on the Mac (vite.config.js):
+# serve the app, and forward /api → backend and /ai → kirana-ai with the prefix removed.
+# ${BACKEND_URL} and ${AI_URL} are filled from environment variables at container start.
+
+server {
+    listen 80;
+    root /usr/share/nginx/html;
+
+    # /api/products → ${BACKEND_URL}/products. The trailing "/" on both sides strips the prefix.
+    location /api/ {
+        proxy_pass ${BACKEND_URL}/;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # /ai/v1/chat → ${AI_URL}/v1/chat. The chat answer streams (Server-Sent Events):
+    # buffering off sends each piece to the browser as it arrives, instead of all at the end.
+    location /ai/ {
+        proxy_pass ${AI_URL}/;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # Everything else: a static file if it exists, otherwise the app's index.html.
+    location / {
+        try_files $uri /index.html;
+    }
+}
