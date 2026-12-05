@@ -792,3 +792,54 @@ stop the port-forwards (`kill %1 %2`), `docker compose -f infra/docker-compose.y
   - Old pods end in `Error` (exit 143 on SIGTERM), not `Completed`: graceful shutdown (B8).
   - `kubectl port-forward svc/...` picks ONE pod at start and dies with it ("lost connection to
     pod"): after a rollout, restart it. Real traffic goes through the Service, not port-forward (B7).
+
+## K1 (= B6). Probes and resources
+
+**Built:** startup, readiness and liveness probes plus memory/CPU sizing on all four Deployments
+(`infra/k8s/kirana/backend.yaml`, `infra/k8s/external/*.yaml`); probe endpoints in
+`application.yml`; `infra/k8s/tests/k1.sh` (20 checks). Decision D85. Run by Claude.
+
+### The problems
+
+1. **Traffic before the app is up.** Kubernetes called a pod ready the moment its container
+   started; Spring needs ~11 s more. Measured: web scaled 1 → 3 under load, **954 of 10,835 requests
+   failed** (connection refused) in ~9 s.
+2. **No way to detect a hung app.** A stuck JVM stayed in the Service forever.
+3. **No resource sizing.** No requests (scheduler placed pods blind), no limits, and a hand-set
+   `-Xmx384m`. Measured: the JVM uses ~250 MB **outside** the heap (RSS 575–650 MiB with a 384 MB heap).
+
+### What was done, and how it works
+
+| Problem | Fix | How |
+|---|---|---|
+| Traffic too early | **readinessProbe** on `/actuator/health/readiness` | Spring says ready only after startup; until then the pod is not in the Service's endpoints |
+| Slow start mistaken for a hang | **startupProbe** (2 s × 60 = 2 min) | liveness/readiness don't start until it passes |
+| Hung app | **livenessProbe** on `/actuator/health/liveness` (3 × 10 s) | fails → container restarted |
+| Cascading restarts | probes check **only the app itself**, not Postgres/Kafka/Redis | a DB blip must not restart every pod |
+| Sizing | memory request = limit (768 Mi web, 1 Gi worker, 128 Mi mocks); CPU request 250m, **no CPU limit**; heap = 55% of the limit | heap 424 MiB + ~250 MiB outside it fits 768 Mi |
+
+### Results
+
+| Test | Before | After |
+|---|---|---|
+| Scale web 1 → 3 under load | 954 failed | **0 failed** of 7,324 (new pods got traffic only once ready) |
+| Rollout of a new web pod | "ready" in 3 s (container started) | ready in 12 s (Spring ready) |
+| JVM frozen | stays in the Service | out of the Service at +15 s (readiness), restarted at +61 s (liveness 30 s + 30 s grace, since a frozen process ignores SIGTERM) |
+| Memory after | – | web RSS 515 / 768 Mi, worker 531 / 1024 Mi |
+
+Drills:
+- **OOMKilled:** web limit 350 Mi → new pod `OOMKilled`, exit 137, `CrashLoopBackOff`; the **3 old pods
+  kept serving** (a rolling update never removes old pods until new ones are ready). `rollout undo`.
+- **CrashLoopBackOff:** worker `DB_HOST=postgress` → `logs --previous` shows
+  `UnknownHostException: postgress`. With `Recreate` there was **no old worker left**: no jobs ran
+  until the fix (D79's cost, and a future incident for the agent).
+- Found: `kill -STOP 1` inside the container does nothing: the app is PID 1 of its namespace, and
+  Linux ignores SIGSTOP/SIGKILL sent to it from inside. Frozen from the node (`crictl inspect` → host
+  PID) instead.
+
+### Interview questions
+
+1. Your readiness probe checks the database. The database has a 20-second hiccup. What happens to
+   your service, and how would you design the probes instead?
+2. A pod's memory limit is 1 GiB and `-Xmx` is 1 GiB. Why does it get OOMKilled, and how do you
+   size the heap?

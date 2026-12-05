@@ -26,7 +26,7 @@ introduced only when the application has a real problem that motivates it.
 
 - `docs/roadmap.md`: all 14 stages and the learning method. The destination, not a
   task list: only the current stage is planned in detail (below).
-- `docs/decisions.md`: every design decision so far (D1–D84), why, and its cost.
+- `docs/decisions.md`: every design decision so far (D1–D85), why, and its cost.
   These are settled. Do not reverse one without raising it with Ravi.
 - `docs/api-contract.md`: the API the frontend expects. The backend must satisfy it.
 - `backend/src/main/resources/db/migration/V1__init_schema.sql`: the schema.
@@ -111,7 +111,7 @@ Settled (Ravi):
 Milestones (K1–K3 reported in `docs/stage-10.md`, K4–K10 in `docs/stage-14.md`). Each is done
 only when its tests in `docs/phase-1-tests.md` pass:
 
-- **K1 = B6** Probes (Actuator liveness/readiness), requests/limits, JVM memory (replaces the
+- **K1 = B6** ✅ Probes (Actuator liveness/readiness), requests/limits, JVM memory (replaces the
   temporary `-Xmx384m`); drills: OOMKilled, CrashLoopBackOff (the agent's first incident types).
 - **K2 = B7** Frontend (nginx) and kirana-ai in the cluster; Gateway API: `/` → frontend,
   `/api` → backend-web, `/ai` → kirana-ai. No more port-forwards or Vite for the shop.

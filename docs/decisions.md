@@ -508,6 +508,14 @@ trends: whole classes of incidents leave no log line). Every piece maps to a man
 (Cloud Logging, Managed Prometheus, Cloud Trace). Cost: ~1–1.5 GB more memory; Docker Desktop goes
 to 12 GB.
 
+**D85. Probes and resources (K1).** Readiness and liveness use Spring's probe groups and never
+check Postgres, Redis or Kafka (a dependency blip would empty the Service or restart every pod at
+once); a startup probe allows 2 minutes so slow starts aren't killed. Memory request = limit (768 Mi
+web, 1 Gi worker, 128 Mi mocks: no overcommit, OOM only from our own use). CPU: request only, no
+limit (a CPU limit throttles the JVM even when cores are idle). Heap `MaxRAMPercentage=55`: ~250 MB
+measured outside the heap. Cost: no CPU limit means one busy pod can slow its neighbours on the same
+node; dependency failures don't show in pod status (they show in errors and metrics, K7).
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

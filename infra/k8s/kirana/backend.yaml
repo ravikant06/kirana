@@ -11,8 +11,7 @@
 # Labels: both carry app=backend; `component` tells them apart. The Service selects
 # component=web, so HTTP never reaches the worker.
 #
-# Not here yet: health probes, CPU/memory requests and limits (B6). Until then the JVM heap is
-# capped by hand (JAVA_TOOL_OPTIONS) so four JVMs fit in Docker's 8 GB.
+# Probes and resources (K1): see the comments on backend-web; the worker uses the same ideas.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,8 +43,40 @@ spec:
               value: "false"
             - name: KAFKA_LISTENERS_ENABLED     # worker only: scaling web never rebalances consumers
               value: "false"
-            - name: JAVA_TOOL_OPTIONS           # temporary heap cap; B6 replaces it with limits
-              value: "-Xmx384m"
+            # Heap = 55% of the container's memory limit (the image's default is 75%). Measured:
+            # ~250 MB lives OUTSIDE the heap (metaspace, JIT code, thread stacks, Kafka buffers).
+            # 75% of 768 Mi leaves 192 Mi for that, so the pod would be OOMKilled under load.
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=55"
+          resources:
+            requests:                   # what the scheduler reserves on a node
+              cpu: 250m                 # a quarter of a core
+              memory: 768Mi
+            limits:
+              memory: 768Mi             # = request: this memory is really reserved, never overcommitted
+              # No CPU limit, on purpose: a CPU limit throttles the JVM (slow startup, latency spikes
+              # under GC) even when the node has idle cores. The request still decides placement.
+          # startupProbe: "has it finished starting?" Checked every 2 s, allowed 60 failures
+          # (2 minutes). Liveness and readiness wait until it passes, so a slow start (cold JVM,
+          # Flyway migrations) is never mistaken for a hung app.
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 2
+            failureThreshold: 60
+          # readinessProbe: "may it receive traffic NOW?" Failing removes the pod from the Service
+          # (no restart). Spring reports ready only after startup completes, and not-ready again
+          # while shutting down.
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 2
+          # livenessProbe: "is it stuck beyond repair?" Failing 3 times in a row (30 s) RESTARTS the
+          # container. Never tied to Postgres/Kafka: a restart can't fix a database outage.
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 2
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -70,14 +101,35 @@ spec:
           image: kirana-backend:dev
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 8080       # nobody calls it; kept for health checks (B6)
+            - containerPort: 8080       # nobody calls it; the probes below use it
           envFrom:
             - configMapRef: { name: backend-config }
             - secretRef: { name: backend-secrets }
             - secretRef: { name: backend-jwt, optional: true }
           env:                          # jobs and listeners: on by default, nothing to set
             - name: JAVA_TOOL_OPTIONS
-              value: "-Xmx384m"
+              value: "-XX:MaxRAMPercentage=55"
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi               # more than web: 3 Kafka consumers + the job threads (measured ~650 Mi)
+            limits:
+              memory: 1Gi
+          # No readinessProbe needed for traffic (no Service selects the worker), but it tells
+          # `kubectl get pods` and rollouts when the worker is really up.
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 2
 ---
 # The backend's address inside the cluster: backend-web.kirana:8080 (backend-web from kirana).
 # Selects web pods only: a request must never land on the worker.

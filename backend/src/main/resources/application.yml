@@ -197,6 +197,14 @@ management:
   endpoint:
     health:
       show-details: always
+      # Stage 11 K1: /actuator/health/liveness and /actuator/health/readiness for Kubernetes probes.
+      # (Boot turns these on by itself inside Kubernetes; explicit, so they work on the Mac too.)
+      # Neither group includes Postgres, Redis or Kafka, on purpose: if the database blips, every
+      # pod would fail together, Kubernetes would pull them all from the Service (readiness) or
+      # restart them all (liveness), and a short dependency outage becomes a full outage that
+      # restarts can't fix. Dependency problems show up as errors and metrics instead (K7).
+      probes:
+        enabled: true
 
 logging:
   # Also write the log to a file (backend/logs/kirana.log when started from backend/), so the

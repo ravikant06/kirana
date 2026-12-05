@@ -8,11 +8,11 @@ kirana-ai test suites green. Results are recorded in `docs/stage-10.md` (K1–K3
 ## K1. Probes and limits
 | Test | How | Pass when |
 |---|---|---|
-| Readiness | restart web while a loop calls `/products` | 0 failed requests during the restart |
-| Liveness | make the app hang | pod restarted within ~30 s, RESTARTS +1 |
+| Readiness | scale web 1 → 3 while a loop calls `/products` | 0 failed requests (shutdown-side errors are K3) |
+| Liveness | freeze the JVM from the node (`kill -STOP` on the host PID) | out of the Service within ~15 s, restarted within ~60 s |
 | Limits | `kubectl describe` | every pod has requests and limits; JVM heap fits the limit |
 | Drill: OOMKilled | memory limit too low | `OOMKilled`, exit 137 in `describe` |
-| Drill: CrashLoopBackOff | bad Kafka address in the ConfigMap | `CrashLoopBackOff`, cause in `logs --previous` |
+| Drill: CrashLoopBackOff | typo in the worker's database host | `CrashLoopBackOff`, cause in `logs --previous` |
 
 ## K2. Everything in the cluster + Gateway
 | Test | How | Pass when |

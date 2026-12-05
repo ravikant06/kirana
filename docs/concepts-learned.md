@@ -131,3 +131,48 @@
    producer and transactions only cover Kafka-to-Kafka. When the effect is in a database or
    another service, make the effect idempotent. And keep the idempotency record where the effect
    is (same transaction), which is why the keys stay in Postgres, not Redis.
+
+Stages 10–11 (Docker and Kubernetes):
+
+41. **Image vs container.** An image is a read-only template built in layers; a container is a
+   running instance with a thin writable layer on top. Delete the container and its writes are
+   gone; data that must survive lives in a volume.
+42. **Multi-stage builds and layer caching.** Build in a fat image (Maven, Node), copy only the
+   result into a small runtime image. Copy the dependency list before the source so a code change
+   doesn't re-download dependencies. Secrets never go into an image (`.dockerignore`, runtime env).
+43. **"localhost" inside a container.** It means the container itself. Containers find each other
+   by service name (compose DNS, Kubernetes DNS); one thing can need two addresses (MinIO for the
+   backend vs the browser, Kafka's per-listener advertised addresses).
+44. **Desired state and controllers.** You declare what you want (3 replicas); controllers loop,
+   compare with reality, and fix the difference. A bare Pod has no controller, so nothing brings
+   it back; a Deployment → ReplicaSet does. Pods are replaced, never repaired.
+45. **Labels and selectors.** Deployments and Services find pods by label, not by name. A selector
+   typo gives a Service with no endpoints while every pod looks healthy.
+46. **Service.** A stable name and virtual IP in front of a changing set of pod IPs, spreading
+   connections across them. Spreading is what breaks in-memory state: only stateless pods scale.
+   ExternalName is just a DNS alias (it can't remap ports).
+47. **ConfigMap and Secret.** One image, config plugged in per environment. A Secret is base64,
+   not encrypted; access control (RBAC) and keeping it out of git protect it. Env vars are read at
+   container start, so a change needs a restart.
+48. **Web/worker split.** Scaling a process that also runs scheduled jobs multiplies the jobs.
+   Split by role, same image, switches by config; the worker runs at 1 with `Recreate` so two never
+   overlap (cost: no jobs while it restarts or crash-loops).
+49. **Shared signing key.** Per-process keys break the moment there are two replicas behind a load
+   balancer (401 on the other pod). The key moves to a Secret every pod reads.
+50. **Startup, readiness, liveness.** Startup: "finished starting?" (protects slow starts).
+   Readiness: "may it get traffic now?" (failing removes it from the Service, no restart).
+   Liveness: "stuck beyond repair?" (failing restarts it). Without readiness, a new pod gets
+   traffic before the app listens: 954 of 10,835 requests failed while web scaled 1 → 3; with it, 0.
+51. **Probes must not check dependencies.** If Postgres blips and every pod's probe fails together,
+   readiness empties the Service and liveness restarts everything: a short dependency outage
+   becomes a full outage that restarts can't fix.
+52. **Requests, limits, QoS.** Requests decide placement; the memory limit is a hard wall (exceed it
+   → OOMKilled, exit 137); a CPU limit only throttles. Memory request = limit avoids overcommit;
+   no CPU limit avoids throttling the JVM when cores are idle.
+53. **JVM memory in a container.** Heap is only part of it: ~250 MB lives outside the heap
+   (metaspace, JIT code, thread stacks, network buffers). Size the heap as a percentage of the
+   limit that leaves room for that (55%, not the default 75%), measured, not guessed.
+54. **CrashLoopBackOff and OOMKilled.** Both are "the container keeps dying"; the reason is in
+   `describe` (Last State: OOMKilled, exit 137) or `logs --previous` (the crashed attempt's log,
+   e.g. `UnknownHostException`). A rolling update with readiness never removes the old pods, so a
+   broken release stalls safely; `Recreate` has no such safety net.

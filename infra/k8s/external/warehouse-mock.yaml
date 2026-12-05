@@ -32,6 +32,18 @@ spec:
           imagePullPolicy: IfNotPresent   # use the copy `kind load` put on the nodes
           ports:
             - containerPort: 8091
+          # K1: small Python services (~45 Mi measured). One probe each is enough: they start in
+          # a second, so no startupProbe.
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 128Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: 8091 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8091 }
+            periodSeconds: 10
+            failureThreshold: 3
           env:
             - name: WAREHOUSE_API_KEY
               value: kirana-warehouse-key # not a real secret (B4: Secrets)
