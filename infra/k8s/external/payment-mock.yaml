@@ -1,0 +1,62 @@
+# payment-mock as a Deployment (Stage 11, B2).
+#
+#   kubectl apply -f infra/k8s/external/payment-mock.yaml
+#
+# Pinned to ONE replica. Its orders, payments and refunds live in Python dicts inside the process
+# (app.py: _orders, _payments, ...). A second pod is a second, empty memory: an order created on
+# pod A is "The id provided does not exist" on pod B. B2's experiment scales it to 2 to show this.
+# Stateless apps (the backend, kirana-ai) scale; apps holding state in memory do not.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-mock
+  namespace: external
+  labels:
+    app: payment-mock
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: payment-mock
+  template:
+    metadata:
+      labels:
+        app: payment-mock
+    spec:
+      containers:
+        - name: payment-mock
+          image: kirana-payment-mock:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8090
+          env:                               # same values as docker-compose.yml
+            - name: MOCK_KEY_ID
+              value: rzp_test_kiranamock
+            - name: MOCK_KEY_SECRET
+              value: kirana-mock-secret      # test-only; real gateway keys go in a Secret (B4)
+            - name: WEBHOOK_SECRET
+              value: kirana-mock-webhook-secret
+            # Where webhooks go: the backend's Service in the cluster (B5), from another namespace,
+            # hence ".kirana". If the backend runs on the Mac instead, webhooks fail and the
+            # backend's reconciler job still finds the payment within a minute (Stage 6).
+            - name: WEBHOOK_URL
+              value: http://backend-web.kirana:8080/webhooks/payment/mock
+---
+# A stable address for the payment-mock pods (B3). Pods come and go with new names and IPs; the
+# Service keeps one name and one virtual IP, and forwards each connection to a pod that carries
+# the label below. Inside the cluster it is reachable as:
+#   payment-mock                              from the same namespace (external)
+#   payment-mock.external                     from any namespace
+#   payment-mock.external.svc.cluster.local   the full name (CoreDNS answers all three)
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-mock
+  namespace: external
+spec:
+  type: ClusterIP          # the default: an IP reachable only inside the cluster
+  selector:
+    app: payment-mock      # which pods get the traffic; the same label the Deployment stamps on them
+  ports:
+    - port: 8090           # the port callers use on the Service
+      targetPort: 8090     # the container's port; they may differ

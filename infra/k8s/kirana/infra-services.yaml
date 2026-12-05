@@ -1,0 +1,69 @@
+# Names inside the cluster for the infrastructure that stays in docker-compose (Stage 11, B3; D78).
+#
+#   kubectl apply -f infra/k8s/kirana/infra-services.yaml
+#
+# An ExternalName Service has no pods and no IP. It is only a DNS alias (a CNAME):
+#   postgres.kirana.svc.cluster.local  ->  host.docker.internal  ->  the Mac  ->  compose's published port
+# That is how a managed database looks from a real cluster: RDS or Memorystore hands you a DNS name.
+# Swapping to a real managed service later means changing `externalName` here, not the app.
+#
+# Catch: an ExternalName cannot change ports. Callers use the port compose PUBLISHES on the Mac
+# (Redis 6380, Qdrant 6335), not the container's own port. `ports:` below is documentation only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: kirana
+spec:
+  type: ExternalName
+  externalName: host.docker.internal
+  ports:
+    - port: 5432
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: kirana
+spec:
+  type: ExternalName
+  externalName: host.docker.internal
+  ports:
+    - port: 6380            # compose publishes 6380 -> 6379
+---
+# Kafka needs more than a name: after the first connection the broker tells the client which
+# address to use from then on (its "advertised listener"). Port 9094 advertises localhost:9094,
+# which inside a pod means the pod itself. Port 9095 (docker-compose.yml, listener CLUSTER)
+# advertises host.docker.internal:9095, which pods can reach. Use kafka:9095 from the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: kirana
+spec:
+  type: ExternalName
+  externalName: host.docker.internal
+  ports:
+    - port: 9095
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  namespace: kirana
+spec:
+  type: ExternalName
+  externalName: host.docker.internal
+  ports:
+    - port: 9000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qdrant
+  namespace: kirana
+spec:
+  type: ExternalName
+  externalName: host.docker.internal
+  ports:
+    - port: 6335            # compose publishes 6335 -> 6333 (HTTP)

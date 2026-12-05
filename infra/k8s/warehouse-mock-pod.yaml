@@ -1,0 +1,27 @@
+# Your first manifest (Stage 11, B1): one bare Pod running warehouse-mock.
+#
+#   kubectl apply -f infra/k8s/warehouse-mock-pod.yaml
+#
+# A manifest describes what you WANT; Kubernetes makes it so. `apply` sends it to the API server,
+# the scheduler picks a worker node, and that node's agent (kubelet) starts the container.
+apiVersion: v1          # which API group/version defines this kind of object
+kind: Pod               # the smallest thing Kubernetes runs: one or more containers together
+metadata:
+  name: warehouse-mock
+  namespace: kirana     # the "folder" for Kirana's objects (kubectl create namespace kirana)
+  labels:
+    app: warehouse-mock # a tag. Deployments and Services (B2, B3) find pods by their labels.
+spec:
+  containers:
+    - name: warehouse-mock
+      # The image compose built from ../warehouse-mock. It must be loaded into the cluster first
+      # (kind load docker-image ...): the nodes have their own image store, not your Mac's.
+      image: kirana-warehouse-mock:latest
+      # With the tag "latest", Kubernetes defaults to pulling from the internet on every start,
+      # and Docker Hub has no such image (ImagePullBackOff). IfNotPresent: use the loaded copy.
+      imagePullPolicy: IfNotPresent
+      ports:
+        - containerPort: 8091   # documentation, like EXPOSE in a Dockerfile
+      env:
+        - name: WAREHOUSE_API_KEY
+          value: kirana-warehouse-key   # same as docker-compose.yml; not a real secret (B4: Secrets)

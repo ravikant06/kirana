@@ -16,7 +16,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 class BearerTokenFilterTest {
 
-    private final TokenService tokens = new TokenService(Duration.ofHours(1));
+    private final TokenService tokens = new TokenService(Duration.ofHours(1), "");
 
     /** The AuthUser a controller would see, or "401" if the filter answered itself. */
     private Object callerSeenBy(String authorization, String userHeader) throws Exception {

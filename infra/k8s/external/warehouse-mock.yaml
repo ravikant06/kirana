@@ -1,0 +1,51 @@
+# warehouse-mock as a Deployment (Stage 11, B2).
+#
+#   kubectl apply -f infra/k8s/external/warehouse-mock.yaml
+#
+# B1's bare Pod died for good when deleted. A Deployment says "keep N of these running":
+#   Deployment  -> owns a ReplicaSet (one per version of the pod template; B8 rolling updates)
+#   ReplicaSet  -> counts pods matching its selector, creates or deletes pods to reach `replicas`
+#   Pod         -> made from `template` below (the B1 Pod's spec, moved in here)
+apiVersion: apps/v1          # Deployments live in the "apps" API group, not core v1
+kind: Deployment
+metadata:
+  name: warehouse-mock
+  namespace: external
+  labels:
+    app: warehouse-mock
+spec:
+  # 1, not more: the mock keeps shipments in memory, so two copies would each know only half of
+  # them (see payment-mock.yaml for the experiment). Scaling up is fine as a demo only.
+  replicas: 1
+  # How the ReplicaSet recognises "its" pods: by label, not by name. Must match template labels.
+  selector:
+    matchLabels:
+      app: warehouse-mock
+  template:                  # the pod to stamp out; same as warehouse-mock-pod.yaml's spec
+    metadata:
+      labels:
+        app: warehouse-mock  # pods get random-suffix names (warehouse-mock-7d9f...-x2k4p); the label is the identity
+    spec:
+      containers:
+        - name: warehouse-mock
+          image: kirana-warehouse-mock:latest
+          imagePullPolicy: IfNotPresent   # use the copy `kind load` put on the nodes
+          ports:
+            - containerPort: 8091
+          env:
+            - name: WAREHOUSE_API_KEY
+              value: kirana-warehouse-key # not a real secret (B4: Secrets)
+---
+# A stable address for the warehouse-mock pods (B3); see payment-mock.yaml for how it works.
+#   warehouse-mock.external:8091  from any namespace
+apiVersion: v1
+kind: Service
+metadata:
+  name: warehouse-mock
+  namespace: external
+spec:
+  selector:
+    app: warehouse-mock
+  ports:
+    - port: 8091
+      targetPort: 8091

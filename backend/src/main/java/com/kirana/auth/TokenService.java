@@ -1,6 +1,13 @@
 package com.kirana.auth;
 
+import java.security.KeyFactory;
+import java.security.GeneralSecurityException;
+import java.security.interfaces.RSAPrivateCrtKey;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.RSAPublicKeySpec;
 import java.text.ParseException;
+import java.util.Base64;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,16 +31,25 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.kirana.entity.Role;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
- * Issues and verifies access tokens. The RSA key pair is generated at startup and kept in
- * memory; the private half never leaves this class, the public half is the JWKS.
+ * Issues and verifies access tokens. The private half of the RSA key never leaves this class,
+ * the public half is the JWKS.
+ *
+ * <p>Where the key comes from (Stage 11, B5): with {@code KIRANA_JWT_PRIVATE_KEY} set (a PKCS#8
+ * PEM, from a Kubernetes Secret), every instance signs and verifies with that one key, so a token
+ * issued by one pod is accepted by all of them. Unset (one process on the Mac), a key is generated
+ * at startup and kept in memory, so a restart signs everyone out.
  */
 @Service
 public class TokenService {
+
+    private static final Logger log = LoggerFactory.getLogger(TokenService.class);
 
     public static final String ISSUER = "kirana";
     /** Who may accept the token: Kirana's API and the AI service, which forwards it back here. */
@@ -45,8 +61,9 @@ public class TokenService {
     private final Clock clock;
 
     @Autowired
-    public TokenService(@Value("${kirana.auth.token-ttl:1h}") Duration ttl) {
-        this(generateKey(), ttl, Clock.systemUTC());
+    public TokenService(@Value("${kirana.auth.token-ttl:1h}") Duration ttl,
+                        @Value("${kirana.auth.signing-key:}") String signingKeyPem) {
+        this(loadOrGenerateKey(signingKeyPem), ttl, Clock.systemUTC());
     }
 
     TokenService(RSAKey key, Duration ttl, Clock clock) {
@@ -184,6 +201,39 @@ public class TokenService {
     /** The public key only (toPublicJWK drops the private parts). */
     public Map<String, Object> jwks() {
         return new JWKSet(key.toPublicJWK()).toJSONObject();
+    }
+
+    private static RSAKey loadOrGenerateKey(String pem) {
+        if (pem == null || pem.isBlank()) {
+            log.info("JWT signing key: generated at startup (in memory; tokens die with this process)");
+            return generateKey();
+        }
+        RSAKey key = fromPem(pem);
+        log.info("JWT signing key: loaded from configuration (kid {})", key.getKeyID());
+        return key;
+    }
+
+    /**
+     * Reads an RSA private key in PKCS#8 PEM ("-----BEGIN PRIVATE KEY-----", what
+     * {@code openssl genpkey} writes). The public key is derived from it: a PKCS#8 RSA key carries
+     * the modulus and public exponent too.
+     */
+    static RSAKey fromPem(String pem) {
+        String base64 = pem.replaceAll("-----(BEGIN|END) PRIVATE KEY-----", "").replaceAll("\\s", "");
+        try {
+            KeyFactory rsa = KeyFactory.getInstance("RSA");
+            var privateKey = (RSAPrivateCrtKey) rsa.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(base64)));
+            var publicKey = (RSAPublicKey) rsa.generatePublic(
+                    new RSAPublicKeySpec(privateKey.getModulus(), privateKey.getPublicExponent()));
+            return new RSAKey.Builder(publicKey)
+                    .privateKey(privateKey)
+                    .keyUse(KeyUse.SIGNATURE)
+                    .algorithm(JWSAlgorithm.RS256)
+                    .keyIDFromThumbprint()
+                    .build();
+        } catch (GeneralSecurityException | IllegalArgumentException | ClassCastException | JOSEException e) {
+            throw new IllegalStateException("kirana.auth.signing-key is not an RSA private key in PKCS#8 PEM", e);
+        }
     }
 
     private static RSAKey generateKey() {

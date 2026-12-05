@@ -152,6 +152,36 @@ class TokenServiceTest {
         assertThat(narrow.getJWTClaimsSet().getAudience()).containsExactly("kirana-api");   // the AI service would refuse it
     }
 
+    /** Stage 11 B5: two pods given the same key from a Secret accept each other's tokens. */
+    @Test
+    void instancesSharingOneConfiguredKeyAcceptEachOthersTokens() throws Exception {
+        var pair = java.security.KeyPairGenerator.getInstance("RSA");
+        pair.initialize(2048);
+        String pem = "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(pair.generateKeyPair().getPrivate().getEncoded())
+                + "\n-----END PRIVATE KEY-----\n";
+        TokenService podA = new TokenService(Duration.ofHours(1), pem);
+        TokenService podB = new TokenService(Duration.ofHours(1), pem);
+        assertThat(podB.verify(podA.issue(7, "Puja", Role.SHOPPER).token()).id()).isEqualTo(7);
+        assertThat(podA.jwks()).isEqualTo(podB.jwks());
+    }
+
+    /** Without a configured key, each instance makes its own: the multi-pod 401 that B5 fixes. */
+    @Test
+    void instancesWithGeneratedKeysRejectEachOthersTokens() {
+        TokenService podA = new TokenService(Duration.ofHours(1), "");
+        TokenService podB = new TokenService(Duration.ofHours(1), "");
+        assertThatThrownBy(() -> podB.verify(podA.issue(7, "Puja", Role.SHOPPER).token()))
+                .isInstanceOf(TokenService.InvalidTokenException.class);
+    }
+
+    @Test
+    void aBadConfiguredKeyStopsStartup() {
+        assertThatThrownBy(() -> new TokenService(Duration.ofHours(1), "-----BEGIN PRIVATE KEY-----\nbm9wZQ==\n-----END PRIVATE KEY-----"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("PKCS#8");
+    }
+
     private static JWTClaimsSet claims(long sub, String aud, Instant exp) {
         return new JWTClaimsSet.Builder().issuer("kirana").subject(Long.toString(sub)).audience(aud)
                 .expirationTime(Date.from(exp)).build();

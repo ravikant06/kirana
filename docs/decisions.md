@@ -475,8 +475,42 @@ and the app's compose containers start only with a compose profile. Only one cop
 at a time, because all modes share one Postgres, Kafka and Redis (two copies would run the jobs
 twice and split the consumer groups). Local cluster: kind.
 
+**D81. The backend's Kafka listeners run only in `backend-worker`.** (Ravi, B5) The 3 consumers
+(payments, refunds, fulfilment) are safe on many pods, since Kafka splits partitions between group
+members, but on web pods every scale-up or deploy of web would make Kafka rebalance the groups, and
+web pods would do background work while serving users. Web pods set
+`spring.kafka.listener.auto-startup=false` (`KAFKA_LISTENERS_ENABLED=false`). Cost: consuming pauses
+while the single worker pod restarts, as the jobs do (D79).
+
+**D82. One JWT signing key for every pod, from a Secret.** (Ravi, B5) Each process used to generate
+its RSA key at startup, so with several web pods a token from pod A was rejected by pod B (401).
+`kirana.auth.signing-key` (`KIRANA_JWT_PRIVATE_KEY`, a PKCS#8 PEM made with `openssl genpkey`) now
+supplies the key; the Secret `backend-jwt` holds it, and the PEM file is git-ignored. Unset (the
+Mac), a key is generated as before. Sticky sessions were rejected: a token would still die with its
+pod. Cost: rotating the key means a new Secret and a restart, which signs everyone out (no key
+rotation with two keys yet).
+
+**D83. Kirana becomes the system an RCA agent investigates; Stage 14 comes next.** (Ravi) The
+goal after Kubernetes is an AI root-cause-analysis agent that is production-mappable and defensible
+in senior/staff interviews. Phase 1 finishes Kirana: B6–B8, then Stage 14 Observability, extended
+with CI, alerts, runbooks and an incident lab (K4–K10). Phase 2 builds the agent (`kirana-rca/`),
+planned only after Phase 1. Parked: Stage 12 (database scaling), Stage 13 (consistent hashing),
+B9 (HPA), B10 (Kustomize): none of them serves the agent. Cost: no sharding or consistent-hashing
+experience from this project for now.
+
+**D84. Observability stack: Loki + Alloy, Prometheus, Tempo, Grafana, installed with Helm.** (Ravi)
+All in the kind cluster. Logs: Grafana Alloy ships pod logs and Kubernetes events (which the API
+server drops after an hour) to Loki. Metrics: plain Prometheus + kube-state-metrics + the apps'
+own endpoints (Micrometer), not the full kube-prometheus-stack (~1.5 GB, more than an 8–12 GB
+laptop can spare). Traces: OpenTelemetry → Tempo. Rejected: ELK/OpenSearch (heavier; Loki's LogQL
+API is simpler for an agent to query), logs-only (no rates, saturation, consumer lag, or memory
+trends: whole classes of incidents leave no log line). Every piece maps to a managed equivalent
+(Cloud Logging, Managed Prometheus, Cloud Trace). Cost: ~1–1.5 GB more memory; Docker Desktop goes
+to 12 GB.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.
 - Category hierarchy, only if a feature needs it.
 - Stale `PENDING` image cleanup job (was Stage 8; it would be one more worker job, D79).
+- Stage 12 (database scaling), Stage 13 (consistent hashing), B9 (HPA), B10 (Kustomize) (D83).

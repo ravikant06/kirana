@@ -1,0 +1,93 @@
+# The backend in the cluster (Stage 11, B5; D79): ONE image, TWO Deployments.
+#
+#   kubectl apply -f infra/k8s/kirana/backend.yaml
+#
+#   backend-web     serves HTTP, N replicas. Jobs off, Kafka listeners off.
+#   backend-worker  the 8 @Scheduled jobs + the 3 Kafka listeners, exactly 1 replica.
+#
+# Both get the same config (backend-config), secrets (backend-secrets) and JWT key (backend-jwt).
+# The only difference is two switches, so "web" and "worker" are roles, not different programs.
+#
+# Labels: both carry app=backend; `component` tells them apart. The Service selects
+# component=web, so HTTP never reaches the worker.
+#
+# Not here yet: health probes, CPU/memory requests and limits (B6). Until then the JVM heap is
+# capped by hand (JAVA_TOOL_OPTIONS) so four JVMs fit in Docker's 8 GB.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-web
+  namespace: kirana
+  labels: { app: backend, component: web }
+spec:
+  replicas: 1                       # B5 experiment: scale to 3
+  selector:
+    matchLabels: { app: backend, component: web }
+  template:
+    metadata:
+      labels: { app: backend, component: web }
+    spec:
+      containers:
+        - name: backend
+          image: kirana-backend:dev           # built from backend/Dockerfile, loaded with kind load
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef: { name: backend-config }
+            - secretRef: { name: backend-secrets }
+            # The shared JWT signing key (KIRANA_JWT_PRIVATE_KEY). optional: the pod still starts
+            # without it, and then generates its own key: the B5 "break it" experiment.
+            - secretRef: { name: backend-jwt, optional: true }
+          env:                                  # env wins over envFrom for the same name
+            - name: KIRANA_JOBS_ENABLED         # D79: no scheduled jobs on web pods
+              value: "false"
+            - name: KAFKA_LISTENERS_ENABLED     # worker only: scaling web never rebalances consumers
+              value: "false"
+            - name: JAVA_TOOL_OPTIONS           # temporary heap cap; B6 replaces it with limits
+              value: "-Xmx384m"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-worker
+  namespace: kirana
+  labels: { app: backend, component: worker }
+spec:
+  replicas: 1                       # never more: two relays would break per-order event order
+  # Recreate: on a deploy, stop the old pod BEFORE starting the new one. The default
+  # (RollingUpdate) starts the new one first, so for a few seconds two workers would run the jobs.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: backend, component: worker }
+  template:
+    metadata:
+      labels: { app: backend, component: worker }
+    spec:
+      containers:
+        - name: backend
+          image: kirana-backend:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080       # nobody calls it; kept for health checks (B6)
+          envFrom:
+            - configMapRef: { name: backend-config }
+            - secretRef: { name: backend-secrets }
+            - secretRef: { name: backend-jwt, optional: true }
+          env:                          # jobs and listeners: on by default, nothing to set
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xmx384m"
+---
+# The backend's address inside the cluster: backend-web.kirana:8080 (backend-web from kirana).
+# Selects web pods only: a request must never land on the worker.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-web
+  namespace: kirana
+spec:
+  selector: { app: backend, component: web }
+  ports:
+    - port: 8080
+      targetPort: 8080

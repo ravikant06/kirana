@@ -364,3 +364,431 @@ python3 infra/infra.py logs backend               # container log or Mac log, wh
 with a container on 8080, `lsof` finds Docker's port forwarder (`com.docker.backend`), which
 `infra.py` used to report as the Mac backend. Docker's processes are now skipped, and the
 container's state is read from `docker compose ps`.
+
+---
+
+## B1. A cluster and your first Pod
+
+**Built:** `infra/k8s/kind-config.yaml` (the cluster), `infra/k8s/warehouse-mock-pod.yaml` (a Pod).
+Images get into the cluster with `kind load` (Ravi's choice; a local registry is the alternative).
+
+### The picture
+
+```
+Your Mac → Docker Desktop
+             ├── compose containers (postgres, kafka, ...)          unchanged
+             └── kind cluster "kirana" = 3 containers acting as machines
+                   ├── kirana-control-plane   the brain: API server, etcd, scheduler, controllers
+                   ├── kirana-worker          ┐ pods run here
+                   └── kirana-worker2         ┘
+kubectl (on the Mac) ──talks to──→ the API server. Never to the nodes directly.
+```
+
+### Steps
+
+```bash
+# 1. Create the cluster (~1 min). kubectl is switched to it (context "kind-kirana").
+kind create cluster --config infra/k8s/kind-config.yaml
+docker ps --format '{{.Names}}' | grep kirana-        # the 3 node containers
+
+# 2. Look at it
+kubectl get nodes                                     # 3 nodes, STATUS Ready
+kubectl get pods -A                                   # Kubernetes' own pods (namespace kube-system)
+
+# 3. A namespace for Kirana
+kubectl create namespace kirana
+
+# 4. Copy the image from the Mac's Docker into every node
+kind load docker-image kirana-warehouse-mock:latest --name kirana
+
+# 5. Run the Pod
+kubectl apply -f infra/k8s/warehouse-mock-pod.yaml
+kubectl get pods -n kirana -o wide                    # STATUS Running, NODE kirana-worker(2)
+
+# 6. Inspect it
+kubectl describe pod warehouse-mock -n kirana         # read "Events" at the bottom
+kubectl logs warehouse-mock -n kirana
+
+# 7. Reach it from the Mac (keeps running; Ctrl+C to stop)
+kubectl port-forward -n kirana pod/warehouse-mock 18091:8091
+curl localhost:18091/health                           # (other terminal)
+
+# 8. Delete it
+kubectl delete pod warehouse-mock -n kirana
+kubectl get pods -n kirana
+```
+
+What `kubectl get pods -A` shows in `kube-system`: `kube-apiserver`, `etcd`, `kube-scheduler`,
+`kube-controller-manager` (the brain, on the control-plane node), and on every node `kube-proxy`
+(Service networking, B3) and `kindnet` (pod network). `coredns` is the cluster's DNS (B3).
+
+### Predict first
+
+1. After step 1, how many new containers are in `docker ps`?
+2. After step 8, does Kubernetes bring the Pod back?
+
+### Optional: break it
+
+Change `image:` to `kirana-warehouse-mock:nope`, apply, and run `kubectl get pods -n kirana` a few
+times. Then `describe` and read the Events. Delete it afterwards.
+
+### What happened
+
+- Step 1 added **3** containers: one per entry in `nodes:`. A kind "machine" is just a container.
+- Step 8: the Pod is **gone for good**. Nobody asked Kubernetes to keep one running; a bare Pod is
+  "run this once". The cluster, nodes and namespace stay. Keeping N copies alive is a
+  **Deployment's** job (B2).
+- `kubectl` only ever talks to the API server; its address and credentials live in
+  `~/.kube/config` (context `kind-kirana`, written by `kind create cluster`).
+- UI for watching: Headlamp (desktop, reads `~/.kube/config`); k9s later.
+
+### Cleanup (any time)
+
+```bash
+kind delete cluster --name kirana     # the 3 node containers are gone; compose is untouched
+```
+
+## B2. Deployments: keeping pods alive
+
+**Built:** `infra/k8s/namespaces.yaml` (`kirana`, `external`), `infra/k8s/external/warehouse-mock.yaml`,
+`infra/k8s/external/payment-mock.yaml`. Decision (Ravi): the mocks live in namespace **`external`**:
+they play other companies, so they sit outside Kirana's namespace.
+
+### The picture
+
+```
+Deployment warehouse-mock        "I want 1 pod like this template"
+  └── ReplicaSet warehouse-mock-7d9f...      counts pods with label app=warehouse-mock; fixes the count
+        └── Pod warehouse-mock-7d9f...-x2k4p made from the template; random suffix, label is its identity
+```
+
+A controller loop in the control plane compares **desired** (replicas: 1) with **actual** (pods
+running) all the time, and acts on the difference. That loop is Kubernetes' core idea.
+
+### Steps
+
+```bash
+# 1. Namespaces, and the payment-mock image into the nodes (warehouse-mock's is there from B1)
+kubectl apply -f infra/k8s/namespaces.yaml
+kind load docker-image kirana-payment-mock:latest --name kirana
+
+# 2. warehouse-mock as a Deployment
+kubectl apply -f infra/k8s/external/warehouse-mock.yaml
+kubectl get deploy,rs,pods -n external            # the three layers, names chained
+
+# 3. Self-healing (second terminal: kubectl get pods -n external -w   watches live)
+kubectl delete pod -n external -l app=warehouse-mock
+kubectl get pods -n external                      # a NEW pod, new name, AGE a few seconds
+
+# 4. Scaling and labels
+kubectl scale deployment warehouse-mock -n external --replicas=3
+kubectl get pods -n external -o wide --show-labels   # which NODE did each land on?
+kubectl scale deployment warehouse-mock -n external --replicas=1   # which pods go?
+
+# 5. The experiment: payment-mock at 2 replicas
+kubectl apply -f infra/k8s/external/payment-mock.yaml
+kubectl scale deployment payment-mock -n external --replicas=2
+kubectl get pods -n external -l app=payment-mock
+A=$(kubectl get pods -n external -l app=payment-mock -o jsonpath='{.items[0].metadata.name}')
+B=$(kubectl get pods -n external -l app=payment-mock -o jsonpath='{.items[1].metadata.name}')
+kubectl port-forward -n external pod/$A 18090:8090 &     # pod A on 18090
+kubectl port-forward -n external pod/$B 18190:8090 &     # pod B on 18190
+
+AUTH=rzp_test_kiranamock:kirana-mock-secret
+curl -s -u $AUTH -H 'Content-Type: application/json' -d '{"amount":12000}' localhost:18090/v1/orders
+#   copy the "id" (order_...) from the answer
+curl -s -u $AUTH localhost:18090/v1/orders/<id>     # ask pod A
+curl -s -u $AUTH localhost:18190/v1/orders/<id>     # ask pod B
+
+# 6. Back to 1, stop the port-forwards
+kubectl scale deployment payment-mock -n external --replicas=1
+kill %1 %2
+```
+
+Leave both Deployments running: B3 puts Services in front of them.
+
+### Predict first
+
+1. Step 3: same pod name, or a new one?
+2. Step 4: with 3 replicas and 2 workers, where do they land? Scaling back to 1: which survive?
+3. Step 5: what does pod B answer for the order pod A created? What would that do to a real
+   checkout if the backend's calls were spread over both pods (which a Service does, B3)?
+4. Bonus: delete the **ReplicaSet** (`kubectl delete rs -n external -l app=warehouse-mock`).
+   What happens to the pods, and does anything come back?
+
+### What happened
+
+- Step 3: the deleted pod came back with a **new name**. The ReplicaSet saw 0 of 1 and made a new
+  pod from the template; pods are cattle, never "repaired", only replaced.
+- Step 4: 3 replicas spread over both workers (the scheduler spreads pods with the same labels).
+  Scaling back to 1 kept the **oldest** pod (`...5tn2r`, 9 h); the newest are removed first.
+- Step 5: pod A returned the order, pod B `404 The id provided does not exist`. Two pods = two
+  separate memories. First attempt looked like "B returns nothing": the curl went to 18091 (no
+  port-forward there) and `-s` hid the connection error. Use `-i` to see the status line.
+- `docker ps` still lists `kirana-warehouse-mock-1`: that is the **compose** copy (the backend still
+  calls it on localhost:8091). Pods never show in `docker ps`; they run inside the node containers
+  (`docker exec kirana-worker crictl ps`).
+- **Rule:** only stateless pods can be replicated. State goes outside (Postgres, Redis). Hence mocks
+  at 1, and the backend's in-memory JWT key moves to a Secret before it scales (B5).
+
+## B3. Services and DNS
+
+**Built:** a Service in each mock's file (`infra/k8s/external/*.yaml`), `infra/k8s/kirana/infra-services.yaml`
+(ExternalName aliases for the compose infrastructure), and a third Kafka listener in
+`infra/docker-compose.yml` (`CLUSTER`, port 9095, advertised as `host.docker.internal:9095`).
+Decision (Ravi): the cluster reaches compose through **ExternalName → host.docker.internal**, the way a
+real cluster reaches a managed database through a DNS name.
+
+### The picture
+
+```
+pod in kirana ──"payment-mock.external:8090"──→ CoreDNS → Service IP (stable) → one of the pods with app=payment-mock
+pod in kirana ──"postgres:5432"──→ CoreDNS → CNAME host.docker.internal → the Mac → compose's Postgres
+```
+
+- **ClusterIP Service:** a fixed virtual IP + DNS name in front of every pod matching a label. Pods
+  change; the Service doesn't. `kube-proxy` on every node turns the virtual IP into a real pod IP.
+- **DNS names:** `<service>` (same namespace), `<service>.<namespace>` (any namespace),
+  `<service>.<namespace>.svc.cluster.local` (full).
+- **ExternalName:** no pods, no IP, just a DNS alias. It can't remap ports: use the port compose
+  publishes on the Mac (Redis 6380, Qdrant 6335).
+
+### Steps
+
+```bash
+# 1. Services
+kubectl apply -f infra/k8s/external/ -f infra/k8s/kirana/
+kubectl get svc -n external                  # CLUSTER-IP for each mock
+kubectl get svc -n kirana                    # TYPE ExternalName, EXTERNAL-IP host.docker.internal
+kubectl get endpointslices -n external       # the pod IPs behind each Service
+
+# 2. A throwaway pod to call things from (alpine + curl + busybox tools; deleted on exit)
+kubectl run tmp -n kirana --rm -it --restart=Never --image=curlimages/curl:8.11.1 -- sh
+#   inside it:
+nslookup payment-mock.external               # the Service's IP
+curl -s payment-mock.external:8090/health
+curl -s payment-mock:8090/health             # fails: short name = same namespace (kirana) only
+nslookup postgres                            # CNAME host.docker.internal
+nc -zv postgres 5432                         # open
+nc -zv redis 6380                            # open
+exit
+
+# 3. The name survives the pod (second terminal: kubectl get endpointslices -n external -w)
+kubectl delete pod -n external -l app=payment-mock
+kubectl get pods -n external -o wide         # new pod, new IP; the Service IP did not change
+
+# 4. Load spreading breaks in-memory state
+kubectl scale deployment payment-mock -n external --replicas=2
+kubectl run tmp -n kirana --rm -it --restart=Never --image=curlimages/curl:8.11.1 -- sh
+#   inside it:
+AUTH=rzp_test_kiranamock:kirana-mock-secret
+curl -s -u $AUTH -H 'Content-Type: application/json' -d '{"amount":12000}' payment-mock.external:8090/v1/orders
+for i in 1 2 3 4 5 6; do curl -s -o /dev/null -w '%{http_code}\n' -u $AUTH payment-mock.external:8090/v1/orders/<id>; done
+exit
+kubectl scale deployment payment-mock -n external --replicas=1
+
+# 5. Kafka from a pod: see it break, then fix it
+kind load docker-image apache/kafka:4.1.2 --name kirana     # the client tools (image already on the Mac)
+kubectl run kcli -n kirana --rm -it --restart=Never --image=apache/kafka:4.1.2 \
+  --image-pull-policy=IfNotPresent -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9094 --list
+#   Ctrl+C when it hangs. Then apply the new listener (topics are kept in the volume):
+docker compose -f infra/docker-compose.yml up -d kafka
+kubectl run kcli -n kirana --rm -it --restart=Never --image=apache/kafka:4.1.2 \
+  --image-pull-policy=IfNotPresent -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9095 --list
+```
+
+### Predict first
+
+1. Step 2: does `curl payment-mock:8090` (short name) work from a pod in `kirana`? Why?
+2. Step 3: after the pod is replaced, does the Service's CLUSTER-IP change? Does the pod IP?
+3. Step 4: out of 6 GETs for the same order, how many are 200 and how many 404?
+4. Step 5: with `kafka:9094` the first connection succeeds. So why does listing topics fail?
+
+## B4. ConfigMap and Secret
+
+**Built:** `infra/k8s/kirana/backend-config.yaml` (ConfigMap), `infra/k8s/kirana/backend-dev-secrets.env`
+(dev-only secret values), `infra/k8s/kirana/env-demo-pod.yaml` (a pod that loads both, for the experiments).
+Decision (Ravi): the Secret is **created from files with `kubectl create secret`**, never written as YAML
+in git. Real keys come from `backend/.env` (git-ignored); the dev defaults from the committed `.env` file.
+
+### Before and after
+
+| | Before (compose) | Now (cluster) |
+|---|---|---|
+| Settings (hosts, ports, URLs) | `environment:` in docker-compose.yml | **ConfigMap** `backend-config` |
+| Passwords, keys | `env_file: ../backend/.env` | **Secret** `backend-secrets` |
+| Addresses | `postgres`, `kafka:9092`, `payment-mock:8090` | `postgres`, `kafka:9095`, `payment-mock.external:8090` (B3 Services) |
+
+The image never changes; only what is plugged into it. That is why the backend reads env vars with
+`localhost` defaults (D80).
+
+### Steps
+
+```bash
+# 1. Create both
+kubectl apply -f infra/k8s/kirana/backend-config.yaml
+kubectl create secret generic backend-secrets -n kirana \
+  --from-env-file=backend/.env \
+  --from-env-file=infra/k8s/kirana/backend-dev-secrets.env
+
+# 2. Look at them
+kubectl get configmap backend-config -n kirana -o yaml       # plain text
+kubectl describe secret backend-secrets -n kirana            # sizes only, values hidden
+kubectl get secret backend-secrets -n kirana -o yaml         # values... base64
+kubectl get secret backend-secrets -n kirana -o jsonpath='{.data.DB_PASSWORD}' | base64 -d; echo
+
+# 3. What a container receives
+kubectl apply -f infra/k8s/kirana/env-demo-pod.yaml
+kubectl exec -n kirana env-demo -- env | sort                # config AND secrets as plain env vars
+kubectl exec -n kirana env-demo -- ls /config                # one file per ConfigMap key
+kubectl exec -n kirana env-demo -- nc -zv postgres 5432      # the address works from a pod
+
+# 4. Change the ConfigMap while the pod runs
+kubectl patch configmap backend-config -n kirana -p '{"data":{"DB_POOL_SIZE":"20"}}'
+kubectl exec -n kirana env-demo -- sh -c 'echo env=$DB_POOL_SIZE'          # right away
+kubectl exec -n kirana env-demo -- cat /config/DB_POOL_SIZE                 # now, and again after ~1 min
+kubectl delete pod env-demo -n kirana && kubectl apply -f infra/k8s/kirana/env-demo-pod.yaml
+kubectl exec -n kirana env-demo -- sh -c 'echo env=$DB_POOL_SIZE'          # after a restart
+
+# 5. Break it: a pod whose Secret is missing
+kubectl delete secret backend-secrets -n kirana
+kubectl delete pod env-demo -n kirana && kubectl apply -f infra/k8s/kirana/env-demo-pod.yaml
+kubectl get pods -n kirana                                   # STATUS?
+kubectl describe pod env-demo -n kirana | tail -5            # Events say why
+#   fix: run the create secret command from step 1 again; the pod starts by itself
+
+# 6. Clean up: the demo pod and the test key
+kubectl delete pod env-demo -n kirana
+kubectl apply -f infra/k8s/kirana/backend-config.yaml        # does this remove DB_POOL_SIZE?
+kubectl get configmap backend-config -n kirana -o jsonpath='{.data.DB_POOL_SIZE}'; echo
+```
+
+### Predict first
+
+1. Step 2: is a Secret encrypted? Can you read `DB_PASSWORD` without knowing anything?
+2. Step 3: does the container see secrets encoded or as plain text?
+3. Step 4: after the patch, does `$DB_POOL_SIZE` show 20 in the running pod? Does `/config/DB_POOL_SIZE`?
+4. Step 5: does the pod start without its Secret? What STATUS do you expect?
+5. Step 6: does `apply` with the original file remove the key you patched in?
+
+## B5. The backend in the cluster: web + worker
+
+**Built:**
+- `infra/k8s/kirana/backend.yaml`: Deployments `backend-web` and `backend-worker` (one image), Service `backend-web`.
+- Backend code: `SchedulingConfig` switches all 8 jobs off with `kirana.jobs.enabled=false`;
+  `TokenService` loads the JWT key from `kirana.auth.signing-key` (generates one when unset, as before);
+  `application.yml` declares both plus `spring.kafka.listener.auto-startup`. Tests: `TokenServiceTest`
+  (pods sharing a key accept each other's tokens; separate keys don't; a bad key stops startup).
+- `payment-mock.yaml`: webhooks now go to `http://backend-web.kirana:8080`.
+
+Decisions (Ravi): listeners only in the worker (D81); one JWT key from a Secret (D82).
+
+### Before and after
+
+| Problem | Before | Now |
+|---|---|---|
+| 3 web pods = 3× every job (duplicate relays, double refund retries) | Jobs run in every process | `KIRANA_JOBS_ENABLED=false` on web; jobs only in the 1 worker (D79) |
+| Two workers overlap during a deploy | Default rollout starts the new pod first | Worker uses `strategy: Recreate`: old stops, then new starts |
+| Scaling web rebalances Kafka consumers | Listeners in every process | `KAFKA_LISTENERS_ENABLED=false` on web (D81) |
+| Token from pod A → 401 on pod B | Each process generates its own key | All pods load one key from the Secret `backend-jwt` (D82) |
+| HTTP reaching the worker | – | The Service selects `component: web` only |
+
+```
+                         ┌─ backend-web pod ┐   HTTP only
+Service backend-web ────→├─ backend-web pod ┤   (jobs off, listeners off)
+  (component=web)        └─ backend-web pod ┘
+                            backend-worker pod   jobs + listeners, exactly 1, Recreate
+all pods: backend-config + backend-secrets + backend-jwt  →  postgres, kafka:9095, redis, minio (B3)
+```
+
+### Steps
+
+```bash
+# 0. One copy of the backend at a time (D80): stop it on the Mac / in compose.
+#    The browser's checkout page must reach the SAME payment-mock the backend uses, so stop the
+#    compose copy too (its port 8090 is reused by a port-forward in step 5).
+python3 infra/infra.py stop backend
+docker compose -f infra/docker-compose.yml stop payment-mock
+
+# 1. New backend image (the code changed), into the cluster
+docker build -t kirana-backend:dev backend
+kind load docker-image kirana-backend:dev --name kirana
+
+# 2. The shared JWT key: made once, kept out of git (*.pem is ignored), stored in a Secret
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out infra/k8s/kirana/jwt-private.pem
+kubectl create secret generic backend-jwt -n kirana \
+  --from-file=KIRANA_JWT_PRIVATE_KEY=infra/k8s/kirana/jwt-private.pem
+
+# 3. payment-mock's new webhook URL (its pod is replaced: in-memory orders are gone, fine)
+kubectl apply -f infra/k8s/external/payment-mock.yaml
+
+# 4. The backend (second terminal: kubectl get pods -n kirana -l app=backend -w)
+kubectl apply -f infra/k8s/kirana/backend.yaml
+kubectl logs -n kirana deploy/backend-web    | grep -E "JWT signing key|Started|partitions assigned|Outbox relay"
+kubectl logs -n kirana deploy/backend-worker | grep -E "JWT signing key|Started|partitions assigned|Outbox relay"
+
+# 5. Use the shop in the browser, the frontend still on the Mac (Vite proxies /api to localhost:8080)
+kubectl port-forward -n kirana svc/backend-web 8080:8080 &
+kubectl port-forward -n external svc/payment-mock 8090:8090 &
+python3 infra/infra.py start frontend          # http://localhost:5173: log in, order, pay
+kubectl logs -n kirana deploy/backend-worker --tail=20 | grep -E "Outbox relay|payments.v1"
+```
+
+```bash
+# 6. Web at 3: does a token work on every pod?
+kubectl scale deployment backend-web -n kirana --replicas=3
+kubectl run tmp -n kirana --rm -it --restart=Never --image=curlimages/curl:8.11.1 -- sh
+#   inside it:
+T=$(curl -s -H 'Content-Type: application/json' -d '{"email":"ravi@kirana.test","password":"kirana123"}' \
+    backend-web:8080/auth/login | sed 's/.*"accessToken":"\([^"]*\)".*/\1/')
+for i in 1 2 3 4 5 6 7 8 9; do curl -s -o /dev/null -w '%{http_code} ' -H "Authorization: Bearer $T" backend-web:8080/orders; done; echo
+exit
+
+# 7. Break it: no shared key (the pods fall back to their own keys)
+kubectl delete secret backend-jwt -n kirana
+kubectl rollout restart deployment/backend-web -n kirana
+kubectl rollout status deployment/backend-web -n kirana
+#   repeat step 6 (new login, 9 GETs). Then fix it:
+kubectl create secret generic backend-jwt -n kirana \
+  --from-file=KIRANA_JWT_PRIVATE_KEY=infra/k8s/kirana/jwt-private.pem
+kubectl rollout restart deployment/backend-web -n kirana
+
+# 8. Recreate vs RollingUpdate (watch: kubectl get pods -n kirana -l app=backend -w)
+kubectl rollout restart deployment/backend-worker -n kirana
+kubectl rollout restart deployment/backend-web -n kirana
+
+# 9. Back to 1 web pod
+kubectl scale deployment backend-web -n kirana --replicas=1
+```
+
+Back to the Mac later: `kubectl scale deployment backend-web backend-worker -n kirana --replicas=0`,
+stop the port-forwards (`kill %1 %2`), `docker compose -f infra/docker-compose.yml start payment-mock`,
+`python3 infra/infra.py start backend`.
+
+### Predict first
+
+1. Step 4: which of the two logs has `Outbox relay` and `partitions assigned`? Which has neither?
+2. Step 6: out of 9 GETs on 3 pods, how many 200s?
+3. Step 7: after the key is gone, how many 200s, and what are the others?
+4. Step 8: during the worker's restart, is there ever a moment with 2 worker pods? With 0? And for web?
+5. Step 4/5: the Service has no readiness check yet (B6). What could a request get while a new web
+   pod is still starting?
+
+### What happened (run by Claude at Ravi's request)
+
+- Both pods logged `JWT signing key: loaded from configuration` with the **same kid**. Only the
+  worker logged `partitions assigned` (3 groups, via `kafka:9095`) and `Outbox relay`.
+- Order 2 end to end through the cluster: web took the order; payment-mock (namespace `external`)
+  sent its webhook to `backend-web.kirana` (200); the **worker** consumed `payments.v1` (PAID),
+  relayed `OrderPaid`, consumed `orders.v1` and shipped it to `warehouse-mock.external` (`shp_...`).
+- Web at 3, one token, 9 GETs: **9 × 200**, served 2 / 3 / 4 by the three pods.
+- Secret deleted + web restarted: each pod `generated at startup`; **2 × 200, 7 × 401** (only the
+  pod that issued the token accepts it). Secret back + restart: 9 × 200.
+- Worker restart (Recreate): old pod Terminating → gone, then the new one: never 2 workers.
+  Web restart (RollingUpdate): a new pod Running before each old one stops: never 0.
+- Found on the way:
+  - Pods were "Running" 3 s after apply, but Spring started at 11 s: without a readiness probe,
+    Kubernetes can't tell started from ready, and a rollout kills old pods too early (B6).
+  - Old pods end in `Error` (exit 143 on SIGTERM), not `Completed`: graceful shutdown (B8).
+  - `kubectl port-forward svc/...` picks ONE pod at start and dies with it ("lost connection to
+    pod"): after a rollout, restart it. Real traffic goes through the Service, not port-forward (B7).

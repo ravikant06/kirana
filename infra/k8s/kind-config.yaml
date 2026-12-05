@@ -1,0 +1,20 @@
+# The local Kubernetes cluster (Stage 11, B1).
+#
+#   kind create cluster --config infra/k8s/kind-config.yaml     # ~1 min
+#   kind delete cluster --name kirana                           # removes it completely
+#
+# kind ("Kubernetes IN Docker") makes each node a Docker container that behaves like a machine.
+# A cluster is cheap: delete and recreate it whenever this file changes.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kirana            # containers kirana-control-plane, kirana-worker, kirana-worker2;
+                        # kubectl context "kind-kirana"
+nodes:
+  # The brain: API server (what kubectl talks to), etcd (the cluster's database), scheduler
+  # (picks a node for each pod), controller manager (keeps reality equal to what you asked for).
+  # Your pods don't run here.
+  - role: control-plane
+  # Where your pods run. Two of them, so you can see pods spread across machines, and what
+  # happens when one machine dies.
+  - role: worker
+  - role: worker

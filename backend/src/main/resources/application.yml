@@ -64,6 +64,9 @@ spring:
         heartbeat.interval.ms: 3000
     listener:
       ack-mode: manual
+      # Stage 11 B5 (D79): false on backend-web pods, so only backend-worker consumes. Scaling or
+      # redeploying web then never makes Kafka rebalance the consumer groups.
+      auto-startup: ${KAFKA_LISTENERS_ENABLED:true}
 
   task:
     scheduling:
@@ -86,8 +89,11 @@ server:
 
 kirana:
   auth:
-    # AI Phase 5: RS256 access tokens. The key lives in memory, so a restart signs everyone out.
+    # AI Phase 5: RS256 access tokens.
     token-ttl: ${KIRANA_TOKEN_TTL:1h}
+    # Stage 11 B5: the signing key as a PKCS#8 PEM, shared by every pod (from a Secret). Empty:
+    # generated at startup and kept in memory, so a restart signs everyone out (fine on the Mac).
+    signing-key: ${KIRANA_JWT_PRIVATE_KEY:}
     # Phase 6 M3: the AI service exchanges a shopper's token for a narrower one, as this client.
     ai-client:
       id: kirana-ai
@@ -167,6 +173,9 @@ kirana:
     store: ${IDEMPOTENCY_STORE:postgres}
     lock-timeout: 30s   # an attempt that died stops blocking retries after this
     retention: 24h      # then the key is forgotten (deleted hourly; Redis: expires)
+  jobs:
+    # Stage 11 B5 (D79): false on backend-web pods; the 8 @Scheduled jobs run only in backend-worker.
+    enabled: ${KIRANA_JOBS_ENABLED:true}
   messaging:
     retention: 7d   # Stage 6f: published outbox rows and processed_events older than this are deleted
   outbox:

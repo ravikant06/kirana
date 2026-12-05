@@ -1,0 +1,31 @@
+# B4 demo only: a pod that loads backend-config and backend-secrets the same way the backend
+# Deployment will (B5), so you can see what a container receives. Delete it after B4.
+#
+#   kubectl apply -f infra/k8s/kirana/env-demo-pod.yaml
+#   kubectl exec -n kirana env-demo -- env | sort
+#   kubectl exec -n kirana env-demo -- cat /config/DB_HOST
+apiVersion: v1
+kind: Pod
+metadata:
+  name: env-demo
+  namespace: kirana
+spec:
+  containers:
+    - name: demo
+      image: busybox:1.37
+      command: ["sh", "-c", "sleep 36000"]   # do nothing; we only look inside
+      # Way 1: every key becomes an env var. Read once, when the container starts.
+      envFrom:
+        - configMapRef:
+            name: backend-config
+        - secretRef:
+            name: backend-secrets           # decoded from base64 for the container
+      # Way 2: the same ConfigMap as files, one per key, under /config. The kubelet refreshes
+      # these when the ConfigMap changes (within about a minute); env vars never refresh.
+      volumeMounts:
+        - name: config
+          mountPath: /config
+  volumes:
+    - name: config
+      configMap:
+        name: backend-config

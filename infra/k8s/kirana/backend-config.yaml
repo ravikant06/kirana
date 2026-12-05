@@ -1,0 +1,33 @@
+# The backend's settings inside the cluster (Stage 11, B4). Not secret: safe in git.
+#
+#   kubectl apply -f infra/k8s/kirana/backend-config.yaml
+#
+# The backend reads env vars with localhost defaults (application.yml, D80). On the Mac nothing is
+# set and the defaults apply; in compose, docker-compose.yml sets them; in the cluster, this
+# ConfigMap does. Same image everywhere, only the config differs ("build once, run anywhere").
+#
+# Passwords and keys are NOT here: they are in the Secret "backend-secrets" (see
+# backend-dev-secrets.env for how it is made).
+#
+# A pod reads a ConfigMap when it STARTS. Changing it later does not change running pods'
+# env vars: restart them (kubectl rollout restart deployment/<name>).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: kirana
+data:
+  # Compose infrastructure through the ExternalName Services (infra-services.yaml, B3).
+  # Short names work because the backend runs in the same namespace (kirana).
+  DB_HOST: postgres
+  DB_PORT: "5432"                         # values must be strings: quote numbers
+  DB_NAME: kirana
+  DB_USER: kirana
+  REDIS_HOST: redis
+  REDIS_PORT: "6380"                      # the Mac's published port (ExternalName can't remap)
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9095     # the CLUSTER listener; 9094 advertises localhost
+  STORAGE_API_ENDPOINT: http://minio:9000 # what the backend calls
+  STORAGE_ENDPOINT: http://localhost:9000 # what the BROWSER uses in signed image URLs (your Mac)
+  # The mocks live in another namespace, so the name needs ".external".
+  PAYMENT_MOCK_URL: http://payment-mock.external:8090
+  WAREHOUSE_URL: http://warehouse-mock.external:8091

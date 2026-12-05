@@ -4,6 +4,19 @@ The full plan for the project, from Ravi's original brief. It describes the dest
 **Only the current stage is built.** It is planned in detail in `CLAUDE.md` when we
 reach it, using this file plus the problems the code actually has at that point.
 
+## Direction from Stage 11 on (D83)
+
+Kirana becomes the **system an RCA agent investigates**. Ravi's goal: an AI root-cause-analysis
+agent (LangGraph, RAG knowledge base, MCP tools, Slack) that is production-mappable and defensible
+in senior/staff backend + AI interviews. That splits the rest of the project in two:
+
+    Phase 1  Kirana: finish Kubernetes (B6-B8), then Stage 14 Observability (K4-K10),
+             including change tracking, alerts, runbooks and an incident lab.
+    Phase 2  The RCA agent (kirana-rca/), planned only when Phase 1 is done.
+
+Parked (D83): Stage 12 (database scaling), Stage 13 (consistent hashing), Stage 11's HPA and
+Kustomize (B9, B10). They don't serve the agent; they can come back later.
+
 ## Roles
 
 - **Ravi** makes design decisions, predicts outcomes, runs everything locally, and learns
@@ -282,8 +295,9 @@ Do not create unnecessary services. Explain the problems service boundaries intr
 
 ## Stage 10: Docker
 
-Stages 10 and 11 run as one stage. Its milestones (A1–A4, B1–B10) are planned in `CLAUDE.md`
-and reported in `docs/stage-10.md`. The databases stay in docker-compose (D78).
+Stages 10 and 11 run as one stage. Its milestones (A1–A4, B1–B8) are planned in `CLAUDE.md`
+and reported in `docs/stage-10.md`. The databases stay in docker-compose (D78). B9 (HPA) and
+B10 (Kustomize) are parked (D83).
 
 Containerize the application and infrastructure using:
 
@@ -336,7 +350,9 @@ Experiments:
 
     Observe traffic distribution
 
-## Stage 12: Database scaling
+## Stage 12: Database scaling (parked, D83)
+
+Parked: it does not serve the RCA agent (Phase 2). The plan below stays for later.
 
 Introduce:
 
@@ -354,7 +370,9 @@ Create a realistic reason for sharding. Start simple:
 
 Then demonstrate why changing N causes massive key movement.
 
-## Stage 13: Consistent hashing
+## Stage 13: Consistent hashing (parked, D83)
+
+Parked with Stage 12.
 
 Implement a simplified consistent hashing system:
 
@@ -372,25 +390,38 @@ Then add virtual nodes. Run experiments measuring:
 
 Explain where consistent hashing is useful and where it isn't.
 
-## Stage 14: Observability
+## Stage 14: Observability (next after B8; D83)
 
-Introduce:
+**The problem:** when Kirana breaks today, the evidence is scattered or missing. Logs are plain
+text per process, there is no request id to follow one order across web → Kafka → worker, there
+are no metrics (error rate, latency, pool saturation, consumer lag), Kubernetes events vanish
+after an hour, nothing records what was deployed when, and nothing alerts. A human can't find a
+root cause quickly, and neither can an agent.
 
-- structured logging
-- correlation IDs
-- metrics
-- Prometheus
-- Grafana
-- distributed tracing
-- OpenTelemetry
+**Built so the RCA agent (Phase 2) has evidence, triggers and ground truth.** Planned in detail
+in `CLAUDE.md`, reported in `docs/stage-14.md`.
 
-Create dashboards for:
+| # | Milestone | Introduces | The agent will use it for |
+|---|---|---|---|
+| K4 | Traffic generator | a pod running steady shopping traffic | normal baselines, so anomalies show |
+| K5 | Structured logs + correlation | JSON logs, trace id / order id in every line, carried over Kafka headers | following one order end to end |
+| K6 | Logs pipeline | Helm, Grafana Alloy → Loki, Kubernetes events kept | searching logs by pod, time, trace |
+| K7 | Metrics | Micrometer → Prometheus, kube-state-metrics, custom gauges (outbox backlog, dead letters, breaker state, Kafka lag), Grafana dashboards | "what is abnormal, since when" |
+| K8 | Tracing | OpenTelemetry → Tempo, traces linked from logs | latency root causes |
+| K9 | Operability | alert rules, SLOs, runbooks (`docs/runbooks/`), service catalog (dependencies, runbook links) | triggers, knowledge, dependency map |
+| K10 | Incident lab | inject / restore scripts with a ground-truth file each (8–10 incidents) | the eval dataset |
 
-- request latency
-- throughput
-- error rate
-- Kafka lag
-- database connection pool
-- JVM metrics
-- CPU and memory
-- cache hit ratio
+K1–K3 (Stage 11's B6–B8) come first: probes and limits (OOM, CrashLoop incidents), everything in
+the cluster behind a Gateway, and CI with image tag = git SHA plus rollouts (the "what changed"
+signal and the bad-deploy incident).
+
+Dashboards to create: request latency, throughput, error rate, Kafka lag, database connection
+pool, JVM, CPU and memory, cache hit ratio, outbox backlog, dead letters.
+
+## Phase 2: RCA agent (after Stage 14)
+
+A separate service, `kirana-rca/`, with its own plan written when Phase 1 is done: a tools MCP
+server in the cluster (logs, metrics, Kubernetes state, GitHub), a LangGraph agent that tests
+hypotheses and cites evidence, an eval harness over the incident lab, a RAG knowledge base
+(runbooks, postmortems), Slack with approval-gated actions, and hardening (redaction, prompt
+injection, budgets, audit). Problem definition: `kirana-rca/docs/PROBLEM.md`.

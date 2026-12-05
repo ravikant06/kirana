@@ -26,7 +26,7 @@ introduced only when the application has a real problem that motivates it.
 
 - `docs/roadmap.md`: all 14 stages and the learning method. The destination, not a
   task list: only the current stage is planned in detail (below).
-- `docs/decisions.md`: every design decision so far (D1–D80), why, and its cost.
+- `docs/decisions.md`: every design decision so far (D1–D84), why, and its cost.
   These are settled. Do not reverse one without raising it with Ravi.
 - `docs/api-contract.md`: the API the frontend expects. The backend must satisfy it.
 - `backend/src/main/resources/db/migration/V1__init_schema.sql`: the schema.
@@ -81,52 +81,58 @@ Each package has a `package-info.java` stating its rules. Follow them.
   fresh, never stored.
 - Keep changes small and reviewable: one milestone at a time, not everything at once.
 
-## Stages 10–11 plan (current stage): Docker and Kubernetes
+## Phase 1 plan (current): finish Kubernetes, then Stage 14 Observability
 
-Stages 1–7 are complete (D1–D71; Stage 7 summary in `docs/stage-7.md` §7e). Ravi skipped
-Stage 8 (D76) and Stage 9 (D77). Ravi starts from zero in Docker and Kubernetes; the goal is
-engineer-level Kubernetes. Teach one concept per milestone, starting from the simplest part
-(warehouse-mock), and have Ravi type the `docker` / `kubectl` commands himself before any
-shortcut tools.
+**Why (D83):** Kirana becomes the system an RCA agent investigates. Ravi's goal is an AI
+root-cause-analysis agent (Phase 2, `kirana-rca/`) that is production-mappable and defensible in
+senior/staff backend + AI interviews. Phase 1 gives Kirana what that agent needs: failures it can
+diagnose (Stages 1–7 already provide many), **evidence** (logs, metrics, traces, Kubernetes state),
+**"what changed"** (CI, image tag = git SHA, deploy history), **triggers and knowledge** (alerts,
+runbooks, service catalog), and **ground truth** (an incident lab). Do not build the agent in
+Phase 1; its problem definition is `kirana-rca/docs/PROBLEM.md` and its plan comes after K10.
+Ravi wants to move quickly: when he asks, run the experiments yourself and report the results.
+
+Done: Stages 1–7 (D1–D71), Docker A1–A4 and Kubernetes B1–B5 (`docs/stage-10.md`).
+Parked (D83): Stages 8, 9, 12, 13, and B9 (HPA), B10 (Kustomize).
 
 Settled (Ravi):
 - Five deployable parts: backend, frontend (static, nginx), kirana-ai (API + ingest worker +
   catalog consumer + setup Jobs), payment-mock, warehouse-mock (D77).
-- Postgres, Kafka, Redis, MinIO, Qdrant stay in docker-compose, as managed-service stand-ins (D78).
-- Backend = `backend-web` (N replicas, no jobs) + `backend-worker` (1 replica, `Recreate`,
-  the 8 jobs), one image (D79).
-- Today's way of running (app on the Mac, databases in compose) stays the default; config via
-  env vars with `localhost` defaults; app containers behind a compose profile; one running copy
-  of the app at a time (D80). Cluster: kind.
+- Postgres, Kafka, Redis, MinIO, Qdrant stay in docker-compose, as managed-service stand-ins (D78);
+  the cluster reaches them through ExternalName Services (`infra/k8s/kirana/infra-services.yaml`).
+- Backend = `backend-web` (N replicas, jobs and Kafka listeners off) + `backend-worker` (1 replica,
+  `Recreate`, the 8 jobs and 3 listeners), one image (D79, D81). One JWT key from a Secret (D82).
+- Mocks in namespace `external`, pinned to 1 replica (state in memory).
+- Running on the Mac against compose stays possible (D80); one copy of the app at a time.
+- Observability stack (D84): Grafana Alloy → Loki (logs + Kubernetes events), Prometheus +
+  kube-state-metrics + Micrometer (not kube-prometheus-stack), OpenTelemetry → Tempo, Grafana;
+  installed with Helm, all in the kind cluster. Docker Desktop at 12 GB.
 
-Milestones, each reported to Ravi in `docs/stage-10.md`:
+Milestones (K1–K3 reported in `docs/stage-10.md`, K4–K10 in `docs/stage-14.md`). Each is done
+only when its tests in `docs/phase-1-tests.md` pass:
 
-Part A, Docker:
-- **A1** ✅ Containers you already run: image vs container, ports, volumes, `ps/logs/exec/inspect`.
-  Experiment: remove the Postgres container, then its volume. No code.
-- **A2** ✅ Backend image: read the mocks' Dockerfiles, then a multi-stage Dockerfile for Spring
-  Boot. Layers, build cache, image size.
-- **A3** ✅ Images for the frontend (nginx) and kirana-ai (one image, several commands).
-- **A4** ✅ The whole app in compose (behind a profile): container networking and DNS, "localhost"
-  inside a container, env-var config, health checks, start order. Expected breakages: Kafka's
-  advertised listener, MinIO presigned URL host, payment-mock's webhook URL.
-
-Part B, Kubernetes:
-- **B1** kind cluster (1 control plane + 2 workers), kubectl, namespaces; warehouse-mock as a bare
-  Pod; `port-forward`; delete it. Choice: getting images in (`kind load` or a local registry).
-- **B2** Deployment and ReplicaSet: self-healing, labels, scaling. Experiment: payment-mock at 2
-  replicas breaks checkout (state in memory). Proposed: mocks pinned to 1, `external` namespace.
-- **B3** Services and DNS; a Service pointing at the compose databases outside the cluster.
-- **B4** ConfigMap and Secret for the backend.
-- **B5** backend-web + backend-worker (D79). Experiment: web at 3, jobs only in the worker.
-- **B6** Probes (Actuator liveness/readiness), requests/limits, JVM memory; debugging drills:
-  OOMKilled, CrashLoopBackOff, ImagePullBackOff, Pending.
-- **B7** Gateway API: `/` → frontend, `/api` → backend-web, `/ai` → kirana-ai; the shop works in
-  the browser through the cluster.
-- **B8** Rolling updates under load, graceful shutdown, `rollout undo`, Flyway with old and new
-  pods on one schema.
-- **B9** metrics-server + HPA with the perf scripts; kirana-ai consumers vs Kafka partitions.
-- **B10** (optional) Kustomize overlays.
+- **K1 = B6** Probes (Actuator liveness/readiness), requests/limits, JVM memory (replaces the
+  temporary `-Xmx384m`); drills: OOMKilled, CrashLoopBackOff (the agent's first incident types).
+- **K2 = B7** Frontend (nginx) and kirana-ai in the cluster; Gateway API: `/` → frontend,
+  `/api` → backend-web, `/ai` → kirana-ai. No more port-forwards or Vite for the shop.
+- **K3 = B8** GitHub Actions CI (test, build, image tag = git SHA, push to GHCR); rolling update
+  under load, graceful shutdown (pods end in `Error`, exit 143, today), `rollout undo`, change
+  cause recorded per deploy; Flyway with old and new pods on one schema.
+- **K4** Traffic generator: a pod running steady shopping traffic (reuse `infra/perf`), so
+  metrics and logs have a normal baseline.
+- **K5** Structured logs + correlation: JSON logs (Spring Boot 4 structured logging; kirana-ai
+  too), trace id and order id in every line, propagated through Kafka headers to consumers.
+- **K6** Logs pipeline: Helm; Alloy → Loki; Kubernetes events kept; Grafana with Loki.
+- **K7** Metrics: `/actuator/prometheus`, Prometheus, kube-state-metrics; custom gauges (outbox
+  backlog, dead letters, circuit breaker state, Kafka consumer lag); Grafana dashboards (latency,
+  throughput, errors, Kafka lag, DB pool, JVM, CPU/memory, cache hit ratio).
+- **K8** Tracing: OpenTelemetry → Tempo; HTTP, JDBC, Kafka spans; log ↔ trace links.
+- **K9** Operability: alert rules + SLOs (checkout success, latency), runbooks in
+  `docs/runbooks/`, a service catalog (services, dependencies, owners, runbook links), alerts to a
+  webhook.
+- **K10** Incident lab: 8–10 inject / restore scripts, each with a ground-truth file (payment
+  outage, bad deploy, OOM, CrashLoop from bad config, missing JWT secret, warehouse down, poison
+  message, worker at 0, Redis latency).
 
 ## Do not jump ahead
 

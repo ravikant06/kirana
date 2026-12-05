@@ -1,0 +1,19 @@
+# The cluster's "folders" (Stage 11, B2).
+#
+#   kubectl apply -f infra/k8s/namespaces.yaml
+#
+# kirana    what we build and run: backend, frontend, kirana-ai
+# external  stand-ins for other companies: payment-mock (Razorpay), warehouse-mock (a 3PL).
+#           In production these would not be in our cluster at all; the boundary makes that visible.
+#
+# One file can hold several objects, separated by "---". `apply` is idempotent: running it again
+# changes nothing (kirana already exists from B1; that is fine).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kirana
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: external
