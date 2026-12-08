@@ -121,6 +121,23 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-tracing-bridge-otel</artifactId>
         </dependency>
+        <!-- K7: /actuator/prometheus, every Micrometer metric in Prometheus' text format -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <!-- K7: circuit breaker / retry / bulkhead state and calls as Micrometer metrics -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-micrometer</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+        <dependency>
+            <!-- K7 tests: @AutoConfigureMetrics turns metrics export (Prometheus) on in a test -->
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-micrometer-metrics-test</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <!-- K5 tests: @AutoConfigureTracing turns tracing on in a test (it is off by default) -->
             <groupId>org.springframework.boot</groupId>

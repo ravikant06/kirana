@@ -11,6 +11,8 @@ import com.kirana.config.CacheProperties;
 import com.kirana.resilience.Resilience;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -52,12 +54,25 @@ public class CacheAside {
     private final CacheProperties props;
     private final Resilience resilience;
     private volatile long lastWarning;
+    // K7: kirana_cache_requests_total{result=hit|miss|bypass}; hit ratio = hit / all (dashboard).
+    private final Counter hits;
+    private final Counter misses;
+    private final Counter bypasses;
 
-    public CacheAside(StringRedisTemplate redis, JsonMapper json, CacheProperties props, Resilience resilience) {
+    public CacheAside(StringRedisTemplate redis, JsonMapper json, CacheProperties props, Resilience resilience,
+                      MeterRegistry meters) {
         this.redis = redis;
         this.json = json;
         this.props = props;
         this.resilience = resilience;
+        this.hits = counter(meters, "hit");
+        this.misses = counter(meters, "miss");
+        this.bypasses = counter(meters, "bypass");   // Redis down: straight to Postgres
+    }
+
+    private static Counter counter(MeterRegistry meters, String result) {
+        return Counter.builder("kirana.cache.requests").tag("result", result)
+                .description("Cache-aside reads by outcome").register(meters);
     }
 
     private enum State { HIT, MISS, DOWN }
@@ -72,13 +87,16 @@ public class CacheAside {
     public <T> T getOrLoad(String key, Duration ttl, TypeReference<T> type, Supplier<T> loader) {
         Read<T> first = read(key, type);
         if (first.state() == State.HIT) {
+            hits.increment();
             CacheStatus.record(Result.HIT);
             return first.value();
         }
         if (first.state() == State.DOWN) {
+            bypasses.increment();
             CacheStatus.record(Result.BYPASS);
             return loader.get();
         }
+        misses.increment();
         CacheStatus.record(Result.MISS);
 
         String token = tryLock(key);

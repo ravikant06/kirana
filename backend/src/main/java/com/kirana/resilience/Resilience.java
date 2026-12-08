@@ -60,6 +60,11 @@ public class Resilience {
     private final RetryRegistry retries = RetryRegistry.ofDefaults();
     private final BulkheadRegistry bulkheads = BulkheadRegistry.ofDefaults();
 
+    /** K7: the registries, so MetricsConfig can publish every breaker, retry and bulkhead. */
+    public CircuitBreakerRegistry circuitBreakers() { return breakers; }
+    public RetryRegistry retries() { return retries; }
+    public BulkheadRegistry bulkheads() { return bulkheads; }
+
     public Resilience(@Value("${kirana.resilience.enabled:true}") boolean enabled) {
         this.enabled = enabled;
 

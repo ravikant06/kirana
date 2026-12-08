@@ -199,7 +199,22 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus   # K7: /actuator/prometheus, scraped every 15 s
+  # K7: in the cluster, actuator moves to its own port (MANAGEMENT_SERVER_PORT=8081, backend-config):
+  # probes and Prometheus use it; the Service and the Gateway expose only 8080, so
+  # http://localhost/api/actuator/... is no longer public. On the Mac and in compose it stays on 8080.
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:}
+  metrics:
+    tags:
+      application: kirana-backend         # on every metric, like service.name on every log line
+    distribution:
+      # A latency histogram per endpoint, so Prometheus can compute p95/p99 across pods
+      # (histogram_quantile). Percentiles computed inside one pod can't be combined.
+      percentiles-histogram:
+        http.server.requests: true
+      slo:
+        http.server.requests: 100ms,250ms,500ms,1s   # extra buckets at our SLO boundaries (K9)
   endpoint:
     health:
       show-details: always
