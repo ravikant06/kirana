@@ -6,7 +6,6 @@ import io.github.resilience4j.micrometer.tagged.TaggedCircuitBreakerMetrics;
 import io.github.resilience4j.micrometer.tagged.TaggedRetryMetrics;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.binder.MeterBinder;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,13 +38,14 @@ public class MetricsConfig {
     }
 
     /**
-     * Only where the relay runs (backend-worker, or the Mac process): the backlog is one number for
-     * the whole database, and web pods reporting it too would only duplicate it per pod. The query
-     * reads unpublished rows only, through the partial index idx_outbox_unpublished: cheap at every
-     * scrape, unlike the lab's OutboxStats (which also counts every published row).
+     * On every backend pod, web included. The backlog is one number for the whole database, so the
+     * pods report the same value (dashboards take max()); but if only the worker reported it, the
+     * metric would vanish exactly when the worker (the relay) is down, which is when the backlog
+     * grows. Same reasoning as kafka-exporter for lag. The query reads unpublished rows only,
+     * through the partial index idx_outbox_unpublished: cheap at every scrape, unlike the lab's
+     * OutboxStats (which also counts every published row).
      */
     @Bean
-    @ConditionalOnProperty(name = "kirana.jobs.enabled", havingValue = "true", matchIfMissing = true)
     MeterBinder outboxMetrics(JdbcTemplate jdbc) {
         return registry -> {
             Gauge.builder("kirana.outbox.waiting", jdbc, j -> j.queryForObject(
