@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# The whole Kirana cluster from nothing, in one command (K2). Idempotent: safe to run again.
+#
+#   infra/k8s/up.sh            create the kind cluster (if missing) and deploy everything
+#   infra/k8s/up.sh --reset    delete the cluster first (needed after kind-config.yaml changes)
+#
+# Then: http://localhost (shop), http://localhost:8090 (payment-mock). No port-forwards.
+# Needs: Docker, kind, kubectl, helm; the images built (docker compose --profile app build, or
+# docker build per part); compose infra running (this script starts it).
+set -euo pipefail
+cd "$(dirname "$0")/../.."                 # repo root
+K=infra/k8s
+EG_VERSION=1.10.0                         # Envoy Gateway (Helm chart), pinned
+
+step() { printf '\n==> %s\n' "$*"; }
+
+if [[ "${1:-}" == "--reset" ]]; then
+  step "deleting cluster kirana"
+  kind delete cluster --name kirana
+fi
+
+step "compose infra (managed-service stand-ins, D78)"
+docker compose -f infra/docker-compose.yml up -d postgres redis kafka kafka-ui minio qdrant
+
+if ! kind get clusters 2>/dev/null | grep -qx kirana; then
+  step "creating cluster (fixed ports 80 and 8090, D86)"
+  kind create cluster --config $K/kind-config.yaml
+fi
+kubectl config use-context kind-kirana >/dev/null
+
+step "loading images into the nodes"
+for img in kirana-backend:dev kirana-frontend:dev kirana-ai:dev \
+           kirana-payment-mock:latest kirana-warehouse-mock:latest; do
+  kind load docker-image "$img" --name kirana
+done
+
+step "namespaces, infra aliases, config"
+kubectl apply -f $K/namespaces.yaml -f $K/kirana/infra-services.yaml -f $K/kirana/backend-config.yaml
+
+step "secrets (recreated from files every run)"
+kubectl create secret generic backend-secrets -n kirana --dry-run=client -o yaml \
+  --from-env-file=backend/.env --from-env-file=$K/kirana/backend-dev-secrets.env | kubectl apply -f -
+kubectl create secret generic backend-jwt -n kirana --dry-run=client -o yaml \
+  --from-file=KIRANA_JWT_PRIVATE_KEY=$K/kirana/jwt-private.pem | kubectl apply -f -
+kubectl create secret generic kirana-ai-secrets -n kirana --dry-run=client -o yaml \
+  --from-env-file=$K/kirana/kirana-ai-dev-secrets.env --from-env-file=kirana-ai/.env | kubectl apply -f -
+
+step "Envoy Gateway $EG_VERSION (Helm)"
+helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version $EG_VERSION \
+  -n envoy-gateway-system --create-namespace --wait
+
+step "apps"
+kubectl apply -f $K/external/payment-mock.yaml -f $K/external/warehouse-mock.yaml
+kubectl apply -f $K/kirana/backend.yaml
+kubectl delete job ai-setup -n kirana --ignore-not-found     # a Job can't be re-applied in place
+kubectl apply -f $K/kirana/kirana-ai.yaml
+kubectl apply -f $K/kirana/frontend.yaml                     # after ai-api: nginx resolves its name at start
+kubectl apply -f $K/kirana/gateway.yaml
+
+step "waiting for everything to be ready"
+kubectl wait -n kirana --for=condition=complete job/ai-setup --timeout=5m
+for d in backend-web backend-worker ai-api ai-worker ai-catalog frontend; do
+  kubectl rollout status -n kirana deploy/$d --timeout=5m
+done
+kubectl rollout status -n external deploy/payment-mock --timeout=2m
+kubectl wait -n kirana --for=condition=Programmed gateway/kirana --timeout=3m
+kubectl wait -n envoy-gateway-system pod -l gateway.envoyproxy.io/owning-gateway-name=kirana \
+  --for=condition=Ready --timeout=3m
+
+step "smoke test"
+for p in / /api/products /ai/health; do
+  printf '%-15s %s\n' "$p" "$(curl -s -o /dev/null -w '%{http_code}' http://localhost$p)"
+done
+printf '%-15s %s\n' ":8090/health" "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8090/health)"
+echo
+echo "Shop: http://localhost   (first time on a new Qdrant volume: seed the KB, see stage-10.md K2)"

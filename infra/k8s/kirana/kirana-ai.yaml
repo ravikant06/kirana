@@ -1,0 +1,164 @@
+# kirana-ai in the cluster (K2 = B7; D77): ONE image, three Deployments and a setup Job.
+#
+#   kubectl create secret generic kirana-ai-secrets ...     (see kirana-ai-dev-secrets.env)
+#   kubectl apply -f infra/k8s/kirana/kirana-ai.yaml
+#
+#   ai-api      FastAPI on :8000 (chat, KB upload links). Behind the Gateway at /ai. Stateless.
+#   ai-worker   Kafka consumer: kb.documents.v1 → chunks → Qdrant (KB ingest).
+#   ai-catalog  Kafka consumer: catalog.v1 → Qdrant product index.
+#   ai-setup    Job: database migrations + Kafka topics / MinIO bucket rule, then exits.
+#
+# Same split as compose (x-kirana-ai in docker-compose.yml): one image, the command picks the
+# process. Config is the compose list with cluster names; secrets come from kirana-ai-secrets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kirana-ai-config
+  namespace: kirana
+data:
+  QDRANT_URL: http://qdrant:6335            # ExternalName → compose's published port (infra-services.yaml)
+  KAFKA_BOOTSTRAP: kafka:9095               # the CLUSTER listener, like the backend
+  KIRANA_API_URL: http://backend-web:8080   # also where it fetches the JWT public keys (JWKS)
+  MINIO_ENDPOINT: minio:9000                # what kirana-ai calls
+  MINIO_PUBLIC_URL: http://localhost:9000   # what the BROWSER uses in upload links (your Mac)
+---
+# One-time setup, as a Job: run to completion, retried on failure, never restarted once done.
+# Both steps are idempotent (Alembic skips applied migrations; existing topics/bucket are kept),
+# so running it again is safe. A Job's pod spec can't be changed: to rerun, delete it first:
+#   kubectl delete job ai-setup -n kirana && kubectl apply -f infra/k8s/kirana/kirana-ai.yaml
+# Nothing makes the Deployments wait for it: on a fresh database, ai-api errors until it is done.
+# (The `ai` schema and role themselves come from infra/seed/ai-schema.sql, run once on Postgres.)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ai-setup
+  namespace: kirana
+spec:
+  backoffLimit: 3                           # Kafka or Postgres not reachable yet: retry 3 times
+  template:
+    metadata:
+      labels: { app: kirana-ai, component: setup }
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: setup
+          image: kirana-ai:dev
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "alembic upgrade head && python -m kirana_ai.cli kafka-setup"]
+          envFrom:
+            - configMapRef: { name: kirana-ai-config }
+            - secretRef: { name: kirana-ai-secrets }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-api
+  namespace: kirana
+  labels: { app: kirana-ai, component: api }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kirana-ai, component: api }
+  template:
+    metadata:
+      labels: { app: kirana-ai, component: api }
+    spec:
+      containers:
+        - name: api
+          image: kirana-ai:dev                # default command: uvicorn on :8000
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: { name: kirana-ai-config }
+            - secretRef: { name: kirana-ai-secrets }
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { memory: 512Mi }         # = request (D85); measured in K2, see stage-10.md
+          # /health answers "the process is up" and checks nothing else (Qdrant, Gemini, Postgres),
+          # for the same reason as the backend's probes (D85): a Gemini outage must not restart pods.
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 2
+            failureThreshold: 30              # up to 1 minute for imports + startup
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 2
+---
+# The two consumers have no HTTP port, so no probes: Kubernetes only knows "process running".
+# A consumer stuck in a loop while its process lives would go unnoticed here; consumer lag
+# (K7 metrics + alert) is what catches it.
+# One replica each. More would be allowed (the topics have 3 partitions; Kafka shares them
+# within a consumer group), but there is no load to need it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-worker
+  namespace: kirana
+  labels: { app: kirana-ai, component: worker }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kirana-ai, component: worker }
+  template:
+    metadata:
+      labels: { app: kirana-ai, component: worker }
+    spec:
+      containers:
+        - name: worker
+          image: kirana-ai:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "kirana_ai.worker"]
+          envFrom:
+            - configMapRef: { name: kirana-ai-config }
+            - secretRef: { name: kirana-ai-secrets }
+          resources:
+            requests: { cpu: 50m, memory: 384Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-catalog
+  namespace: kirana
+  labels: { app: kirana-ai, component: catalog }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kirana-ai, component: catalog }
+  template:
+    metadata:
+      labels: { app: kirana-ai, component: catalog }
+    spec:
+      containers:
+        - name: catalog
+          image: kirana-ai:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "kirana_ai.catalog"]
+          envFrom:
+            - configMapRef: { name: kirana-ai-config }
+            - secretRef: { name: kirana-ai-secrets }
+          resources:
+            requests: { cpu: 50m, memory: 384Mi }
+            limits: { memory: 384Mi }
+---
+# ai-api's address inside the cluster: ai-api.kirana:8000. The Gateway's /ai route points here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-api
+  namespace: kirana
+spec:
+  selector: { app: kirana-ai, component: api }
+  ports:
+    - port: 8000
+      targetPort: 8000

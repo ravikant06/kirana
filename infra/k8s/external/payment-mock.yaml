@@ -66,9 +66,13 @@ metadata:
   name: payment-mock
   namespace: external
 spec:
-  type: ClusterIP          # the default: an IP reachable only inside the cluster
+  # K2 (D86): NodePort = a ClusterIP Service that ALSO listens on port 30090 of every node.
+  # kind-config.yaml publishes 30090 as localhost:8090, so the browser loads the checkout page
+  # (checkout-url http://localhost:8090) with no port-forward. In-cluster callers still use 8090.
+  type: NodePort
   selector:
     app: payment-mock      # which pods get the traffic; the same label the Deployment stamps on them
   ports:
     - port: 8090           # the port callers use on the Service
       targetPort: 8090     # the container's port; they may differ
+      nodePort: 30090      # fixed (default: random in 30000-32767)

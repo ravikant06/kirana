@@ -516,6 +516,17 @@ limit (a CPU limit throttles the JVM even when cores are idle). Heap `MaxRAMPerc
 measured outside the heap. Cost: no CPU limit means one busy pod can slow its neighbours on the same
 node; dependency failures don't show in pod status (they show in errors and metrics, K7).
 
+**D86. Gateway API with Envoy Gateway; fixed host ports through kind `extraPortMappings`.** (Ravi, K2)
+`/` → frontend (nginx, files only), `/api` → backend-web, `/ai` → ai-api, prefixes stripped by the
+route (same app code as Vite and compose). Envoy Gateway: the reference implementation, Envoy is the
+proxy under most meshes and API gateways, and it exposes metrics for K7. `/ai` sets a 300 s request
+timeout (Envoy's default 15 s cut off a measured 22 s time-to-first-token). The Mac reaches the
+cluster through fixed ports: localhost:80 → NodePort 30080 (Envoy) and localhost:8090 → NodePort
+30090 (payment-mock's checkout page, which the browser loads). cloud-provider-kind was tried first:
+on macOS it publishes a LoadBalancer on a random host port that changed on every Docker restart
+(three in one session), which broke the shop URL and payment's fixed `checkout-url`. Cost: NodePort
+instead of a cloud-style LoadBalancer; changing ports means recreating the cluster (`up.sh --reset`).
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

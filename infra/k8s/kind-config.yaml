@@ -14,6 +14,15 @@ nodes:
   # (picks a node for each pod), controller manager (keeps reality equal to what you asked for).
   # Your pods don't run here.
   - role: control-plane
+    # K2 (D86): fixed doors from the Mac into the cluster. Docker publishes these ports of this
+    # node container on the Mac; a NodePort Service listens on that port on every node.
+    #   localhost:80   → 30080 → the Gateway's Envoy (gateway.yaml)   the shop: http://localhost
+    #   localhost:8090 → 30090 → payment-mock (its checkout page, loaded by the browser)
+    # Fixed, unlike cloud-provider-kind on macOS (random host port on every restart).
+    # Changing these means recreating the cluster (infra/k8s/up.sh).
+    extraPortMappings:
+      - { containerPort: 30080, hostPort: 80 }
+      - { containerPort: 30090, hostPort: 8090 }
   # Where your pods run. Two of them, so you can see pods spread across machines, and what
   # happens when one machine dies.
   - role: worker

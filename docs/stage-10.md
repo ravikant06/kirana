@@ -843,3 +843,68 @@ Drills:
    your service, and how would you design the probes instead?
 2. A pod's memory limit is 1 GiB and `-Xmx` is 1 GiB. Why does it get OOMKilled, and how do you
    size the heap?
+
+## K2 (= B7). Everything in the cluster behind a Gateway
+
+**Built:** Envoy Gateway 1.10 (Helm) + `infra/k8s/kirana/gateway.yaml` (GatewayClass, EnvoyProxy,
+Gateway, three HTTPRoutes); `frontend.yaml` (nginx, 2 replicas); `kirana-ai.yaml` (ai-api, ai-worker,
+ai-catalog, `ai-setup` Job) + `kirana-ai-dev-secrets.env`; fixed ports in `kind-config.yaml`;
+payment-mock as NodePort 30090; `infra/k8s/up.sh` (whole cluster from nothing, ~5 min);
+`infra/k8s/tests/k2.sh` (9 checks). Decision D86. Run by Claude.
+
+### The picture
+
+```
+Mac                      kind node (control-plane)            pods
+localhost:80   ──────►  NodePort 30080 ──► Envoy ──┬─ /     → frontend:80      (nginx, files)
+                                                   ├─ /api  → backend-web:8080 (/api stripped)
+                                                   └─ /ai   → ai-api:8000      (/ai stripped, 300 s)
+localhost:8090 ──────►  NodePort 30090 ──────────────────── → payment-mock:8090 (checkout page)
+```
+
+### Run it
+
+```bash
+infra/k8s/up.sh --reset          # recreate the cluster and deploy everything (needs images built)
+bash infra/k8s/tests/k2.sh       # 9 checks, ~1.5 min
+open http://localhost            # the shop: log in, order, pay, chat. No Vite, no port-forwards.
+```
+
+New Qdrant volume (chat says "collection 'kirana_kb' does not exist"): seed the KB once:
+
+```bash
+kubectl run ai-seed-kb -n kirana --rm -i --restart=Never --image=kirana-ai:dev \
+  --overrides='{"spec":{"containers":[{"name":"s","image":"kirana-ai:dev","imagePullPolicy":"IfNotPresent",
+  "command":["python","-m","kirana_ai.cli","seed-kb"],"envFrom":[{"configMapRef":{"name":"kirana-ai-config"}},
+  {"secretRef":{"name":"kirana-ai-secrets"}}]}]}}'
+```
+
+### Results
+
+| Test | Result |
+|---|---|
+| Routing `/`, `/api/products`, `/ai/health` | 200 / 200 / 200 (`/` served by nginx; SPA paths like `/orders` too) |
+| Full flow | login → cart → order → checkout on :8090 → verify → PAID with a shipment id |
+| AI chat | 11 token events over 1.5 s; first token at **22 s** (Envoy's default 15 s timeout would have cut it) |
+| No port-forwards | none running |
+| Restart backend-web under load | 0 failed of 74 requests; shop works after |
+
+### Found on the way
+
+- **The port-forward died silently** (pod healthy, 2.5 days, 0 restarts): Vite's `/api` got
+  connection refused → 500 on login. Pod status said nothing was wrong.
+- **Docker Desktop restarted** (memory raised to 11.5 GB): kind nodes came back (restart policy),
+  compose infra did not (none set) → backend CrashLoopBackOff, `Connection to postgres:5432 refused`.
+  Node IPs were reassigned, and cloud-provider-kind's load balancer kept sending to the old ones.
+- **cloud-provider-kind on macOS** publishes on a random host port that changes on every restart
+  (60755 → 60984 → 49310). Replaced by fixed `extraPortMappings` (D86).
+- Envoy Gateway's NodePort default is `externalTrafficPolicy: Local`: only nodes running an Envoy
+  pod answer, and localhost:80 enters through the control-plane node. Set to `Cluster`.
+- The KB had never been seeded into this Qdrant volume (same gap as A4).
+
+### Interview questions
+
+1. Your chat endpoint streams over SSE through nginx and an L7 load balancer. Users see the whole
+   answer arrive at once, or cut off after 15 s. Where do you look, and what do you change?
+2. Ingress vs Gateway API: why split GatewayClass / Gateway / HTTPRoute into three objects, and who
+   owns each in a company with a platform team?

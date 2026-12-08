@@ -176,3 +176,18 @@ Stages 10–11 (Docker and Kubernetes):
    `describe` (Last State: OOMKilled, exit 137) or `logs --previous` (the crashed attempt's log,
    e.g. `UnknownHostException`). A rolling update with readiness never removes the old pods, so a
    broken release stalls safely; `Recreate` has no such safety net.
+55. **Gateway API vs Ingress.** Three objects for three roles: GatewayClass (which implementation),
+   Gateway (listeners, owned by the platform), HTTPRoute (path → Service, owned by app teams).
+   Rewrites and timeouts are typed fields, not controller-specific annotations. The controller
+   (envoy-gateway pod) is the control plane; the Envoy pods it creates carry the traffic.
+56. **Getting traffic into a cluster.** ClusterIP (inside only) → NodePort (a port on every node) →
+   LoadBalancer (a cloud address in front of the NodePorts) → Gateway/Ingress (one L7 entry that
+   routes by path or host). kind on a Mac has no real load balancer, so a fixed NodePort plus a
+   published port stands in for it.
+57. **Proxies and streaming.** A proxy in the path can break Server-Sent Events by buffering (nginx's
+   default) or by a request timeout (Envoy's default 15 s). Set the timeout on the streaming route
+   only; check by timing each event, not just the final status.
+58. **"Running" is not "reachable".** A pod can be healthy while users can't reach it: the dead
+   port-forward, the load balancer still pointing at node IPs from before a Docker restart. Follow
+   the request hop by hop (browser → proxy → Service → pod) instead of trusting pod status.
+

@@ -1,0 +1,60 @@
+# The frontend in the cluster (K2 = B7): nginx serving the built React files.
+#
+#   kubectl apply -f infra/k8s/kirana/frontend.yaml
+#
+# Same image as compose (frontend/Dockerfile). In compose, nginx also forwards /api and /ai,
+# because there is no Gateway. Here the Gateway (gateway.yaml) sends /api and /ai straight to
+# backend-web and ai-api, so those requests never reach nginx: it only serves files.
+#
+# Stateless: the files are inside the image. Two replicas, so a restart or a node loss never
+# takes the shop's page down; any pod can answer any request.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: kirana
+  labels: { app: frontend }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: frontend }
+  template:
+    metadata:
+      labels: { app: frontend }
+    spec:
+      containers:
+        - name: nginx
+          image: kirana-frontend:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          env:
+            # Unused here (see above), but nginx reads its config at start and refuses to start if
+            # a proxy_pass host does not resolve. The image's default (host.docker.internal) would
+            # point at the Mac; these point at the cluster's own Services, which always resolve.
+            - name: BACKEND_URL
+              value: http://backend-web:8080
+            - name: AI_URL
+              value: http://ai-api:8000
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { memory: 64Mi }           # = request (D85); nginx serving files uses a few MB
+          # nginx starts in well under a second: no startupProbe. "/" returns index.html.
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 10
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: kirana
+spec:
+  selector: { app: frontend }
+  ports:
+    - port: 80
+      targetPort: 80

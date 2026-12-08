@@ -1,0 +1,131 @@
+# The front door: one address for the whole shop (K2 = B7).
+#
+#   kubectl apply -f infra/k8s/kirana/gateway.yaml
+#
+#   Browser ──> Gateway "kirana" ──┬─ /      → frontend:80      (nginx, static files only)
+#                                  ├─ /api   → backend-web:8080 (prefix removed: /api/products → /products)
+#                                  └─ /ai    → ai-api:8000      (prefix removed; chat streams, 5 min timeout)
+#
+# Needs Envoy Gateway, the controller that turns these objects into Envoy config (Helm; up.sh).
+#
+# How the Mac reaches it (D86): the Envoy Service is a NodePort on 30080 (EnvoyProxy below), and
+# kind-config.yaml publishes 30080 as localhost:80. On a cloud it would be a LoadBalancer with a
+# public address; kind on macOS can't give one a fixed port.
+#
+# Gateway API splits the old Ingress into three objects, one per role:
+#   GatewayClass  which implementation (Envoy Gateway). Platform team; one per cluster.
+#   Gateway       a listener: port, protocol, who may attach routes. Platform team.
+#   HTTPRoute     path → Service rules. App teams, in their own namespace.
+# Ingress had all of this in one object, and features (timeouts, rewrites) as annotations that
+# differed per controller. Here they are typed fields, the same on every implementation.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg                                  # cluster-wide (no namespace)
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:                            # implementation-specific settings: the EnvoyProxy below
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: kirana-proxy
+    namespace: envoy-gateway-system
+---
+# How Envoy Gateway runs the Envoy pods for every Gateway of this class: as a NodePort Service on
+# 30080 instead of the default LoadBalancer. The patch is merged into the Service it creates.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: kirana-proxy
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: NodePort
+        # Cluster: any node accepts the traffic and forwards it to an Envoy pod. The default here
+        # (Local) only answers on nodes that run an Envoy pod, and localhost:80 enters through
+        # the control-plane node, which never does.
+        externalTrafficPolicy: Cluster
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              ports:
+                - port: 80                  # the Gateway listener's port
+                  nodePort: 30080
+---
+# Envoy Gateway reacts to this by creating an Envoy proxy Deployment and a LoadBalancer Service
+# for it (in envoy-gateway-system). The Envoy pods are the data plane: they carry the traffic.
+# The envoy-gateway pod is the control plane: it only watches these objects and pushes config.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: kirana
+  namespace: kirana
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces: { from: Same }          # only routes in "kirana" may attach
+---
+# /api → backend-web. The backend's paths have no /api prefix (it never had one: Vite and nginx
+# strip it), so the Gateway strips it too. Same backend code in every mode.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: backend
+  namespace: kirana
+spec:
+  parentRefs: [{ name: kirana }]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api }
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path: { type: ReplacePrefixMatch, replacePrefixMatch: / }
+      backendRefs:
+        - name: backend-web
+          port: 8080
+---
+# /ai → ai-api. The chat answer streams (Server-Sent Events) for up to minutes. Envoy forwards
+# each chunk as it arrives (no buffering), but by default ends any request after 15 s. nginx
+# needed `proxy_buffering off` + `proxy_read_timeout 300s`; here only the timeout is needed.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ai
+  namespace: kirana
+spec:
+  parentRefs: [{ name: kirana }]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /ai }
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path: { type: ReplacePrefixMatch, replacePrefixMatch: / }
+      timeouts:
+        request: 300s
+      backendRefs:
+        - name: ai-api
+          port: 8000
+---
+# Everything else → the frontend. The longest matching prefix wins, so /api and /ai never land here.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: frontend
+  namespace: kirana
+spec:
+  parentRefs: [{ name: kirana }]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - name: frontend
+          port: 80
