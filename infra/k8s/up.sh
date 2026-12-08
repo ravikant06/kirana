@@ -54,7 +54,8 @@ step "observability: Loki, Alloy (logs + events), Grafana (K6), before the apps 
 O=$K/observability
 helm repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true
 helm repo add grafana-community https://grafana-community.github.io/helm-charts >/dev/null 2>&1 || true
-helm repo update grafana grafana-community >/dev/null
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true
+helm repo update grafana grafana-community prometheus-community >/dev/null
 kubectl create secret generic grafana-admin -n observability --dry-run=client -o yaml \
   --from-literal=admin-user=admin --from-literal=admin-password=kirana-grafana | kubectl apply -f -   # dev only
 helm upgrade --install loki grafana/loki --version 7.7.0 -n observability -f $O/loki-values.yaml --wait --timeout 6m
@@ -63,6 +64,15 @@ helm upgrade --install alloy-events grafana/alloy --version 1.16.0 -n observabil
 helm upgrade --install grafana grafana-community/grafana --version 14.7.1 -n observability \
   -f $O/grafana-values.yaml --wait --timeout 6m
 kubectl apply -f $O/grafana-route.yaml
+# K7: metrics. Prometheus (+ kube-state-metrics), Kafka lag from the brokers, the dashboard as code.
+helm upgrade --install prometheus prometheus-community/prometheus --version 31.0.2 -n observability \
+  -f $O/prometheus-values.yaml --wait --timeout 6m
+helm upgrade --install kafka-exporter prometheus-community/prometheus-kafka-exporter --version 4.2.0 \
+  -n observability -f $O/kafka-exporter-values.yaml --wait
+for f in $O/dashboards/*.json; do
+  kubectl create configmap "dashboard-$(basename "$f" .json)" -n observability --from-file="$f" \
+    --dry-run=client -o yaml | kubectl label --local -f - grafana_dashboard=1 -o yaml | kubectl apply -f -
+done
 
 step "apps"
 kubectl apply -f $K/external/payment-mock.yaml -f $K/external/warehouse-mock.yaml

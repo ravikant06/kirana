@@ -578,6 +578,21 @@ scale), Grafana on its own port (needs a cluster recreate). Cost: one Loki pod, 
 loses nothing on disk but returns partial query results while it replays its WAL (seen); single-
 node storage, no HA.
 
+**D91. Metrics: Prometheus + kube-state-metrics + kafka-exporter, a dashboard as code, actuator off the public port.** (Ravi, K7)
+prometheus-community/prometheus (scrape every 15 s, 7 days, 5 Gi; alertmanager, pushgateway and
+node-exporter off), its kube-state-metrics, and the chart's default jobs: annotated pods and Services,
+kubelet cAdvisor, API server. The backend publishes `/actuator/prometheus` (HTTP latency histograms
+per endpoint with SLO buckets, `application` tag, resilience4j breaker/retry/bulkhead state, outbox
+backlog and oldest age, cache outcomes, Hikari, JVM, Kafka listeners). Kafka lag from kafka-exporter
+(Ravi), not the app: it must keep reporting when the consumer is down; for the same reason every
+backend pod reports the outbox gauge, not only the worker that runs the relay. One "Kirana overview"
+dashboard generated from `build_overview.py` (Ravi: own, as code, not community imports), loaded by
+Grafana's sidecar from a ConfigMap. In the cluster, actuator moves to port 8081 (probes, scraping);
+the Service and Gateway expose only 8080, so `/api/actuator/*` is no longer public (it was).
+`deploy.sh` now applies `backend.yaml` rendered with the SHA image, so manifest and image ship in one
+rollout. Rejected: kube-prometheus-stack (D84), a lag gauge in the backend, community dashboards.
+Cost: breakers are per pod (the dashboard sums them); no kirana-ai metrics yet; no node metrics.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

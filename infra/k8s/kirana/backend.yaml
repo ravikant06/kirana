@@ -19,12 +19,16 @@ metadata:
   namespace: kirana
   labels: { app: backend, component: web }
 spec:
-  replicas: 1                       # B5 experiment: scale to 3
+  replicas: 2                       # K3+: two, so one can restart while the other serves
   selector:
     matchLabels: { app: backend, component: web }
   template:
     metadata:
       labels: { app: backend, component: web }
+      annotations:                      # K7: Prometheus' kubernetes-pods job scrapes this every 15 s
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: /actuator/prometheus
     spec:
       containers:
         - name: backend
@@ -34,6 +38,7 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
+            - { name: management, containerPort: 8081 }   # K7: actuator (probes, metrics); not in the Service
           envFrom:
             - configMapRef: { name: backend-config }
             - secretRef: { name: backend-secrets }
@@ -70,20 +75,20 @@ spec:
           # (2 minutes). Liveness and readiness wait until it passes, so a slow start (cold JVM,
           # Flyway migrations) is never mistaken for a hung app.
           startupProbe:
-            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            httpGet: { path: /actuator/health/liveness, port: management }
             periodSeconds: 2
             failureThreshold: 60
           # readinessProbe: "may it receive traffic NOW?" Failing removes the pod from the Service
           # (no restart). Spring reports ready only after startup completes, and not-ready again
           # while shutting down.
           readinessProbe:
-            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            httpGet: { path: /actuator/health/readiness, port: management }
             periodSeconds: 5
             failureThreshold: 2
           # livenessProbe: "is it stuck beyond repair?" Failing 3 times in a row (30 s) RESTARTS the
           # container. Never tied to Postgres/Kafka: a restart can't fix a database outage.
           livenessProbe:
-            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            httpGet: { path: /actuator/health/liveness, port: management }
             periodSeconds: 10
             failureThreshold: 3
             timeoutSeconds: 2
@@ -105,13 +110,18 @@ spec:
   template:
     metadata:
       labels: { app: backend, component: worker }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: /actuator/prometheus
     spec:
       containers:
         - name: backend
           image: kirana-backend:dev
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 8080       # nobody calls it; the probes below use it
+            - containerPort: 8080       # nobody calls it
+            - { name: management, containerPort: 8081 }   # probes, metrics
           envFrom:
             - configMapRef: { name: backend-config }
             - secretRef: { name: backend-secrets }
@@ -128,15 +138,15 @@ spec:
           # No readinessProbe needed for traffic (no Service selects the worker), but it tells
           # `kubectl get pods` and rollouts when the worker is really up.
           startupProbe:
-            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            httpGet: { path: /actuator/health/liveness, port: management }
             periodSeconds: 2
             failureThreshold: 60
           readinessProbe:
-            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            httpGet: { path: /actuator/health/readiness, port: management }
             periodSeconds: 5
             failureThreshold: 2
           livenessProbe:
-            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            httpGet: { path: /actuator/health/liveness, port: management }
             periodSeconds: 10
             failureThreshold: 3
             timeoutSeconds: 2

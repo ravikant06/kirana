@@ -172,3 +172,58 @@ Grafana: **http://localhost/grafana** (admin / kirana-grafana) → Explore → L
    and what should they have done instead?
 2. A pod was OOMKilled at 3 a.m.; you look at 9 a.m. `kubectl get events` shows nothing and the pod's
    logs are from the new container. Where is the evidence, and how do you make sure it exists next time?
+
+## K7. Metrics: Prometheus, kube-state-metrics, kafka-exporter, one dashboard
+
+**Built:** backend `/actuator/prometheus` (histograms, breakers, outbox, cache; `MetricsConfig`,
+`MetricsIntegrationTest`), actuator on 8081 in the cluster; Helm `prometheus` (31.0.2, Prometheus 3.16,
++ kube-state-metrics) and `kafka-exporter` (4.2.0); Grafana Prometheus data source + dashboard sidecar;
+`dashboards/build_overview.py` → `kirana-overview.json` (24 panels); `infra/k8s/promq` (PromQL from the
+terminal); `deploy.sh` applies the rendered manifest; `tests/k7.sh` (13 checks). D91. Run by Claude.
+
+### Use it
+
+Grafana → Dashboards → **Kirana overview** (http://localhost/grafana). Rows: RED (requests/s, 5xx %,
+p95, paid orders/min, per endpoint, Envoy per route) · outbox and Kafka (backlog, oldest age, lag per
+group, dead letters) · dependencies (breakers, DB pool, cache hit ratio) · pods (memory vs limit, heap,
+CPU, restarts and last exit reason, ready vs wanted).
+
+```bash
+infra/k8s/promq 'sum by (uri) (rate(http_server_requests_seconds_count{application="kirana-backend"}[2m]))'
+infra/k8s/promq 'sum by (consumergroup) (kafka_consumergroup_lag)'
+bash infra/k8s/tests/k7.sh
+```
+
+### Results
+
+| Test | Result |
+|---|---|
+| Scraping | 15+ targets, all up: backend ×3 (8081), kube-state-metrics, kafka-exporter, cAdvisor ×3, kubelets, API server, CoreDNS, Envoy (Gateway proxy and controller) |
+| RED | per endpoint: `/products` p95 230 ms, `/orders` 400 ms, verify 300 ms; no 5xx; cache hit ratio 82% |
+| Outbox gauge | worker stopped: waiting 12 → 24 → 49, oldest 30 → 65 → 110 s; worker back: 0 within 30 s |
+| Kafka lag | warehouse-mock at 0: `kirana-fulfilment` lag 0 → 14 → 32 → 43 → 69 in 3 min, `kirana-refunds` (same topic) stayed 0; warehouse back: 0 within 45 s |
+| Breaker | payment-mock `down`: worker's breaker OPEN first (+30 s, its reconciler), then both web pods (+60 s); back to normal: one pod HALF_OPEN, then all CLOSED (+80 s) |
+| Memory trend | heap allowed 90% in a separate pod: at 640 Mi it climbed 379 → 503 MiB and leveled off (no kill: the GC kept up); at 470 Mi: 415 idle → 464 MiB under load, **OOMKilled ×4**, and `kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}` kept in Prometheus |
+
+### Found on the way
+
+- **Actuator was public**: `http://localhost/api/actuator/health` → 200 since K2. Now on 8081, not
+  in the Service: 404.
+- **A metric published by the failing thing vanishes with it**: the outbox gauge first ran only on
+  the worker, the drill being "stop the worker". Now every backend pod reports it.
+- The lab's `OutboxStats` counts every published row (a scan per call): the gauges use their own
+  query on the partial index.
+- Breakers are per pod: during the outage pods disagreed for 30 s; the dashboard counts pods per state.
+- Envoy is scraped for free (Envoy Gateway annotates its pods): responses per route and class,
+  including requests that never reached a pod.
+- A JVM that is allowed a big heap doesn't necessarily use it: with garbage that dies young, memory
+  plateaus. An OOM needs either a leak or a limit below the plateau.
+- `kube_pod_container_status_last_terminated_reason` has no series until a container has ended once.
+- Drill slip of mine: the load script captured the old pod's IP during a rollout (620 failures
+  against a pod that was gone).
+
+### Interview questions
+
+1. Your consumer is stuck, and the lag metric the consumer itself publishes shows nothing. Why, and
+   where should lag come from?
+2. Two pods report p95 = 200 ms and 900 ms. Why can't you average them, and what do you store instead?

@@ -33,6 +33,26 @@ datasources:
         isDefault: true
         jsonData:
           maxLines: 2000
+      - name: Prometheus          # K7
+        type: prometheus
+        uid: prometheus
+        url: http://prometheus-server.observability
+        access: proxy
+        jsonData:
+          timeInterval: 15s       # = the scrape interval, so $__rate_interval is never too short
+
+# K7: dashboards are files in the repo (infra/k8s/observability/dashboards/*.json), shipped as
+# ConfigMaps labelled grafana_dashboard=1; this sidecar container loads them into Grafana within
+# a minute of any change. Edits made in the UI are not saved back: change the JSON in git.
+sidecar:
+  dashboards:
+    enabled: true
+    label: grafana_dashboard
+    labelValue: "1"
+    searchNamespace: observability
+    folderAnnotation: grafana_folder
+    provider:
+      foldersFromFilesStructure: false
 
 persistence:
   enabled: false                      # settings live in files above; nothing to keep

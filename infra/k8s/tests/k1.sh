@@ -20,7 +20,7 @@ for d in backend-web backend-worker; do
   check "$d has a startup probe" "[ -n \"\$(kubectl get deploy $d -n kirana -o jsonpath='{.spec.template.spec.containers[0].startupProbe}')\" ]"
 done
 check "backend readiness endpoint answers UP" \
-  "kubectl exec -n kirana deploy/backend-web -- curl -fs localhost:8080/actuator/health/readiness | grep -q UP"
+  "kubectl exec -n kirana deploy/backend-web -- curl -fs localhost:8081/actuator/health/readiness | grep -q UP"
 
 # Readiness under load: scale web 1 -> 3 while a pod calls the Service non-stop. Any request that
 # reaches a pod before Spring is ready fails (connection refused), so this must be 0.

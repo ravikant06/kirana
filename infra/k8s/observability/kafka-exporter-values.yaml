@@ -1,0 +1,23 @@
+# kafka-exporter (K7, D91): consumer lag and topic offsets, read from the brokers.
+# Chart prometheus-community/prometheus-kafka-exporter 4.2.0. Installed by up.sh:
+#
+#   helm upgrade --install kafka-exporter prometheus-community/prometheus-kafka-exporter --version 4.2.0 \
+#     -n observability -f infra/k8s/observability/kafka-exporter-values.yaml
+#
+# Lag = newest offset in a partition − the group's committed offset: records written but not yet
+# handled. It comes from the brokers, not the consumers, so it keeps reporting (and growing) when
+# a consumer is stuck or down: exactly when it matters. Every group is covered: the backend's
+# (fulfilment, refunds, payments) and kirana-ai's (ingest, catalog).
+#   kafka_consumergroup_lag{consumergroup, topic, partition}
+#   kafka_topic_partition_current_offset{topic, partition}    (dead-letter topics: new dead letters)
+kafkaServer:
+  - host.docker.internal:9095     # compose's broker, CLUSTER listener (infra-services.yaml)
+
+service:
+  annotations:                    # Prometheus' kubernetes-service-endpoints job finds it by these
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9308"
+
+resources:
+  requests: { cpu: 10m, memory: 32Mi }
+  limits: { memory: 64Mi }

@@ -235,4 +235,15 @@ Stages 10–11 (Docker and Kubernetes):
    cluster's own record of what it did, deleted after 1 hour. Ship them to the log store or lose them.
 75. **The observability system fails too.** Rate limits silently drop lines (only a metric says so);
    a restarting log store returns partial results. Missing logs don't prove nothing happened.
+76. **Metrics vs logs.** Metrics are numbers over time (rate, errors, latency, memory, lag), cheap to
+   store and query, and they show problems that write no log line (a stuck consumer, a slow leak, a
+   full pool). Logs say what happened to one request. Metrics find when and where; logs say why.
+77. **Pull scraping and service discovery.** Prometheus asks every target for its numbers every 15 s;
+   targets are found through the Kubernetes API (annotated pods and Services), not listed by hand.
+78. **RED and histograms.** Rate, Errors, Duration per endpoint. Latency as a histogram (buckets),
+   so p95 is computed across all pods: per-pod percentiles can't be averaged.
+79. **Measure from outside the thing that fails.** Consumer lag from the brokers, outbox backlog from
+   every pod: a metric published only by the failing component disappears when it fails.
+80. **kube-state-metrics.** Kubernetes objects as metrics: replicas wanted vs ready, restarts, limits,
+   and the last termination reason (OOMKilled), kept in Prometheus after the pod is gone.
 

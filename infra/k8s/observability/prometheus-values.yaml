@@ -1,0 +1,42 @@
+# Prometheus (K7, D84/D91): metrics store. Chart prometheus-community/prometheus 31.0.2 (Prometheus 3.16),
+# with its kube-state-metrics subchart. Installed by up.sh:
+#
+#   helm upgrade --install prometheus prometheus-community/prometheus --version 31.0.2 -n observability \
+#     -f infra/k8s/observability/prometheus-values.yaml
+#
+# Pull model: every 15 s Prometheus asks each target "your numbers now?" (a scrape) and stores them.
+# What it scrapes (the chart's default jobs, found through the Kubernetes API):
+#   kubernetes-pods               pods annotated prometheus.io/scrape: "true" (+ port, path): the backend
+#   kubernetes-service-endpoints  Services annotated the same way: kube-state-metrics, kafka-exporter
+#   kubernetes-nodes-cadvisor     each node's kubelet: CPU, memory, restarts of every container
+#   kubernetes-nodes, -apiservers the kubelets and the API server themselves
+# Query API (Grafana, later the RCA agent): http://prometheus-server.observability (port 80)
+server:
+  global:
+    scrape_interval: 15s          # default 1m: too coarse to see a 30-second incident
+    scrape_timeout: 10s
+    evaluation_interval: 15s      # how often alert rules run (K9)
+  retention: 7d                   # same as Loki
+  persistentVolume:
+    enabled: true
+    size: 5Gi
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 768Mi }
+
+# kube-state-metrics: turns the Kubernetes API's objects into metrics: pod phase, restarts, the
+# reason the last container ended (OOMKilled!), replicas wanted vs ready, resource requests/limits.
+kube-state-metrics:
+  enabled: true
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits: { memory: 128Mi }
+
+# Not now:
+alertmanager:
+  enabled: false                  # K9 turns alerting on
+prometheus-pushgateway:
+  enabled: false                  # for short batch jobs that can't be scraped; we have none
+prometheus-node-exporter:
+  enabled: false                  # host metrics; kind's "nodes" are containers on one Docker VM,
+                                  # and the kubelet's cAdvisor already gives per-container CPU/memory

@@ -5,9 +5,10 @@
 #   infra/k8s/deploy.sh             the last commit that changed the backend (CI only builds those)
 #   infra/k8s/deploy.sh undo        roll both back one revision, recording it as a rollback
 #
-# Sets both backend Deployments (web + worker, one image, D79) to ghcr.io/.../kirana-backend:<sha>
-# and records WHY in the kubernetes.io/change-cause annotation, which `kubectl rollout history`
-# shows per revision.
+# Applies infra/k8s/kirana/backend.yaml as it is in this checkout, with the image set to
+# ghcr.io/.../kirana-backend:<sha> and WHY in the kubernetes.io/change-cause annotation (shown per
+# revision by `kubectl rollout history`). Manifest changes (ports, probes, env) and the image go out
+# in ONE rollout (K7): never a new manifest with the old image or the reverse.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -38,13 +39,20 @@ ARCH=$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')
 docker manifest inspect "$IMAGE" | grep -q "\"architecture\": \"$ARCH\"" \
   || { echo "image $IMAGE has no linux/$ARCH variant"; exit 1; }
 
-# Image and cause in ONE patch. Annotating separately first would also stamp the cause on the
-# revision that is current before the change (the controller copies it there), rewriting history.
-PATCH=$(python3 -c 'import json,sys; print(json.dumps({"metadata": {"annotations": {"kubernetes.io/change-cause": sys.argv[1]}},
-  "spec": {"template": {"spec": {"containers": [{"name": "backend", "image": sys.argv[2]}]}}}}))' "$CAUSE" "$IMAGE")
-for d in backend-web backend-worker; do
-  kubectl patch deploy/$d -n kirana --type strategic -p "$PATCH"
-done
+# backend.yaml with the CI image and the cause filled in, applied in one go. Image and cause are in
+# the same object: annotating separately would also stamp the cause on the previous revision.
+python3 - "$IMAGE" "$CAUSE" infra/k8s/kirana/backend.yaml <<'PY2' | kubectl apply -f -
+import json, sys
+image, cause, path = sys.argv[1:4]
+text = open(path).read()
+assert "image: kirana-backend:dev" in text, "backend.yaml: expected image kirana-backend:dev"
+text = text.replace("image: kirana-backend:dev", "image: " + image)
+for name in ("backend-web", "backend-worker"):
+    head = f"kind: Deployment\nmetadata:\n  name: {name}\n"
+    assert head in text, name
+    text = text.replace(head, head + f"  annotations:\n    kubernetes.io/change-cause: {json.dumps(cause)}\n", 1)
+print(text)
+PY2
 for d in backend-web backend-worker; do
   kubectl rollout status deploy/$d -n kirana --timeout=5m
 done
