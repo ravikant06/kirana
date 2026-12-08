@@ -7,7 +7,9 @@
 # Maven, the JDK and the source code never ship.
 
 # ---- 1. build: compile and package the jar with Maven ----------------------------------
-FROM maven:3.9-eclipse-temurin-21 AS build
+# --platform=$BUILDPLATFORM (K3): run on the builder's own CPU even when building for another.
+# A jar is the same bytes on amd64 and arm64, so Maven runs once, never under emulation.
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
 
 # The pom first, on its own: dependencies change far less often than code. If only Java files
@@ -25,12 +27,14 @@ RUN --mount=type=cache,target=/root/.m2 mvn -q -B -DskipTests package \
 # ---- 2. extract: split the fat jar into layers ----------------------------------------
 # A Spring Boot jar holds ~100 MB of libraries and a few hundred KB of our code. Extracted into
 # separate folders, each becomes its own image layer, so a code change re-ships only the last one.
-FROM eclipse-temurin:21-jre AS extract
+FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jre AS extract
 WORKDIR /x
 COPY --from=build /src/application.jar .
 RUN java -Djarmode=tools -jar application.jar extract --layers --destination extracted
 
 # ---- 3. runtime: what actually runs ---------------------------------------------------
+# The only per-platform stage: CI builds it for linux/amd64 (cloud nodes) and linux/arm64 (kind on
+# an Apple Silicon Mac); the registry serves each node the variant for its CPU.
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 
