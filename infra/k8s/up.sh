@@ -29,8 +29,9 @@ fi
 kubectl config use-context kind-kirana >/dev/null
 
 step "loading images into the nodes"
+docker build -q -t kirana-traffic:dev infra/traffic/ >/dev/null     # tiny, stdlib only (K4)
 for img in kirana-backend:dev kirana-frontend:dev kirana-ai:dev \
-           kirana-payment-mock:latest kirana-warehouse-mock:latest; do
+           kirana-payment-mock:latest kirana-warehouse-mock:latest kirana-traffic:dev; do
   kind load docker-image "$img" --name kirana
 done
 
@@ -73,6 +74,9 @@ if docker manifest inspect "ghcr.io/ravikant06/kirana-backend:$(git log -1 --for
 else
   echo "no CI image yet: backend stays on the local kirana-backend:dev"
 fi
+
+step "steady shopping traffic (K4)"
+kubectl apply -f $K/external/traffic.yaml
 
 step "smoke test"
 for p in / /api/products /ai/health; do

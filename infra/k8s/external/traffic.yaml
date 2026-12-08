@@ -1,0 +1,56 @@
+# Steady shopping traffic (K4): the shoppers, as one pod. Code: infra/traffic/traffic.py.
+#
+#   docker build -t kirana-traffic:dev infra/traffic/ && kind load docker-image kirana-traffic:dev --name kirana
+#   kubectl apply -f infra/k8s/external/traffic.yaml
+#   kubectl logs -n external deploy/traffic -f | grep summary      # one line per minute
+#
+# In "external": shoppers are outside our system, like the payment gateway. It calls the backend
+# through its Service (backend-web.kirana), not the Gateway, so the Mac's port mapping is not in
+# its path. (A K10 drill can point it at the Gateway to include Envoy.)
+#
+# Change the load: edit the ConfigMap and apply it (or `kubectl edit cm traffic-config -n external`).
+# No restart: Kubernetes rewrites the mounted file within ~1 minute and the generator re-reads it.
+# Pause: sessions_per_minute 0. Stop: kubectl scale deploy/traffic -n external --replicas=0
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: traffic-config
+  namespace: external
+data:
+  traffic.json: |
+    {
+      "sessions_per_minute": 30,
+      "mix": {"browse": 0.5, "cart": 0.15, "buy": 0.35, "chat": 0.0},
+      "pay": {"success": 0.9, "declined": 0.05, "walk_away": 0.05},
+      "shoppers": 20,
+      "restock_below": 20,
+      "restock_to": 200
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic
+  namespace: external
+  labels: { app: traffic }
+spec:
+  replicas: 1                     # one generator; the rate is a setting, not a replica count
+  selector:
+    matchLabels: { app: traffic }
+  template:
+    metadata:
+      labels: { app: traffic }
+    spec:
+      containers:
+        - name: traffic
+          image: kirana-traffic:dev
+          imagePullPolicy: IfNotPresent
+          volumeMounts:
+            # A directory mount, not subPath: only directory mounts get ConfigMap updates.
+            - { name: config, mountPath: /config }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: config
+          configMap: { name: traffic-config }

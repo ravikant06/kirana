@@ -539,6 +539,16 @@ during a rolling update must be additive (expand/contract): old pods run against
 a rollback runs old code against it too. Cost: deploys are manual (no GitOps); the image↔commit link
 holds only for the backend.
 
+**D88. Steady traffic from one in-cluster pod, tuned by a ConfigMap.** (K4) `infra/traffic/traffic.py`
+(stdlib Python, namespace `external`) runs shopper sessions with Poisson arrivals: browse / abandon a
+cart / buy (pay: success, declined, walk away) / AI chat. 20 shopper accounts, each in one session
+at a time (the per-shopper rate limits, D43). It calls the backend's Service, not the Gateway, and
+does the checkout page's call on payment-mock itself. A restocker keeps stock above 20. The rate and
+mix live in a mounted ConfigMap re-read on change (picked up in 7–42 s, no restart). Chat defaults to
+0: each one is a paid Gemini call. Rejected: k6/Locust (another tool and image for a load that a
+100-line script covers; the payment flow needs custom steps anyway). Cost: one generator pod is one
+client source (no geographic or device variety); load is shaped by hand, not replayed from real traffic.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

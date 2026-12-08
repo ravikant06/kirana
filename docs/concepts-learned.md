@@ -206,4 +206,12 @@ Stages 10–11 (Docker and Kubernetes):
 64. **Migrations during rolling updates (expand/contract).** Old and new pods share one schema for a
    while, and a rollback runs old code on the new schema. Only additive changes are safe in one step
    (Flyway skips "future" versions on rollback); renames and drops take several releases.
+65. **A baseline before anomalies.** Metrics and logs only mean something next to normal: steady,
+   realistic traffic (browsing, carts, orders, some declines and walk-aways) gives the "usual" error
+   rate, latency and throughput that an incident departs from.
+66. **Poisson arrivals.** Independent users arrive with random gaps (exponential, mean 60/rate s),
+   not on a fixed beat: bursts and lulls happen naturally, as in production.
+67. **ConfigMap as a live control.** A ConfigMap mounted as a directory is rewritten in place by the
+   kubelet (within about a minute); an app that re-reads the file changes behaviour with no restart.
+   Env vars and `subPath` mounts don't update.
 
