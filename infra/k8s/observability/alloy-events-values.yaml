@@ -1,0 +1,30 @@
+# Alloy, Kubernetes events (K6, D90): ONE pod watches the cluster's events and ships them to Loki.
+#
+#   helm upgrade --install alloy-events grafana/alloy --version 1.16.0 -n observability -f infra/k8s/observability/alloy-events-values.yaml
+#
+# Events are Kubernetes' own record of what it did: Scheduled, Pulled, Killing, BackOff, OOMKilling,
+# Unhealthy (probe failed), ScalingReplicaSet... The API server deletes them after 1 hour, so after
+# a night's incident they are gone. Kept in Loki for 7 days, they are the agent's "what did the
+# cluster do?" evidence. One replica on purpose: every watcher sees every event, so two would
+# store each event twice.
+controller:
+  type: deployment
+  replicas: 1
+
+alloy:
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
+    limits: { memory: 192Mi }
+  configMap:
+    content: |
+      loki.source.kubernetes_events "cluster" {
+        job_name   = "kubernetes-events"
+        log_format = "json"              // one JSON object per event: reason, kind, name, message...
+        forward_to = [loki.write.default.receiver]
+      }
+
+      loki.write "default" {
+        endpoint {
+          url = "http://loki.observability:3100/loki/api/v1/push"
+        }
+      }

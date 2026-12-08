@@ -17,3 +17,9 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: external
+---
+# K6: logs (Loki, Alloy), dashboards (Grafana); K7–K8 add metrics and traces here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability

@@ -1,0 +1,59 @@
+# Loki (K6, D84/D90): the log store. Helm chart grafana/loki 7.7.0 (Loki 3.6), installed by up.sh:
+#
+#   helm upgrade --install loki grafana/loki --version 7.7.0 -n observability -f infra/k8s/observability/loki-values.yaml
+#
+# Single binary: one pod does everything (receive, store, index, query, compact). Loki's other
+# modes split those into separately scaled pods; at this volume one pod is plenty.
+# Storage: chunks and index on a PersistentVolume (kind's local-path), so logs survive the pod
+# restarting. In production the same config points at object storage (S3/GCS) instead.
+# Query API (what Grafana and, later, the RCA agent call): http://loki.observability:3100
+deploymentMode: SingleBinary
+
+loki:
+  auth_enabled: false                 # one tenant; a shared Loki would require X-Scope-OrgID
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  schemaConfig:
+    configs:
+      - from: "2024-01-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index: { prefix: loki_index_, period: 24h }
+  limits_config:
+    retention_period: 168h            # 7 days, enforced by the compactor below
+    allow_structured_metadata: true   # trace_id / order_id ride as metadata, not labels (Alloy)
+    volume_enabled: true
+    # Default 4 MB/s (burst 6) dropped 36,998 lines when Alloy first started and pushed every
+    # existing log file at once (loki_discarded_samples_total{reason="rate_limited"}). Steady
+    # traffic is far below either value; the headroom is for catching up after an outage.
+    ingestion_rate_mb: 16
+    ingestion_burst_size_mb: 32
+  compactor:
+    retention_enabled: true
+    delete_request_store: filesystem
+  pattern_ingester:
+    enabled: false
+
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: true
+    size: 5Gi
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 512Mi }
+
+# The other deployment modes' components: off.
+read: { replicas: 0 }
+write: { replicas: 0 }
+backend: { replicas: 0 }
+# Extras the chart adds by default, not needed here (each is another pod and more memory).
+gateway: { enabled: false }           # an nginx in front of Loki; clients call Loki directly
+chunksCache: { enabled: false }       # memcached; worth it only at much higher query volume
+resultsCache: { enabled: false }
+lokiCanary: { enabled: false }
+test: { enabled: false }
+minio: { enabled: false }

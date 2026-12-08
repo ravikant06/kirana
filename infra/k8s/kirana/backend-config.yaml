@@ -36,3 +36,6 @@ data:
   # here: at steady traffic it would be most of the log volume.
   LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
   LOGGING_LEVEL_ORG_HIBERNATE_SQL: INFO
+  # K6: stdout only. Empty = no logs/kirana.log inside the container (nobody collects it, it is lost
+  # on restart, and it grows unbounded). The runtime saves stdout on the node; Alloy ships it to Loki.
+  KIRANA_LOG_FILE: ""

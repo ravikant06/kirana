@@ -70,7 +70,15 @@ spec:
       protocol: HTTP
       port: 80
       allowedRoutes:
-        namespaces: { from: Same }          # only routes in "kirana" may attach
+        # Routes from kirana, and from observability (Grafana at /grafana, K6). Any other
+        # namespace can't publish a path on the shop's address.
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [kirana, observability]
 ---
 # /api → backend-web. The backend's paths have no /api prefix (it never had one: Vite and nginx
 # strip it), so the Gateway strips it too. Same backend code in every mode.

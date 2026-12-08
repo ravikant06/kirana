@@ -1,0 +1,21 @@
+# Grafana on the shop's front door (K6): http://localhost/grafana → grafana.observability:80.
+# Same pattern as /api and /ai (gateway.yaml): the prefix is stripped; grafana-values.yaml's
+# root_url puts it back into the links Grafana builds. Lives in "observability", next to Grafana;
+# the Gateway admits routes from this namespace (allowedRoutes).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: grafana
+  namespace: observability
+spec:
+  parentRefs: [{ name: kirana, namespace: kirana }]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /grafana }
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path: { type: ReplacePrefixMatch, replacePrefixMatch: / }
+      backendRefs:
+        - name: grafana
+          port: 80

@@ -92,8 +92,9 @@ runbooks, service catalog), and **ground truth** (an incident lab). Do not build
 Phase 1; its problem definition is `kirana-rca/docs/PROBLEM.md` and its plan comes after K10.
 Ravi wants to move quickly: when he asks, run the experiments yourself and report the results.
 
-Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1–K3 (`docs/stage-10.md`), K4–K5 (`docs/stage-14.md`).
+Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1–K3 (`docs/stage-10.md`), K4–K6 (`docs/stage-14.md`).
 Whole cluster from nothing: `infra/k8s/up.sh [--reset]`; shop at http://localhost.
+Grafana: http://localhost/grafana (admin / kirana-grafana); Loki `http://loki.observability:3100`.
 Backend deploys: CI pushes `ghcr.io/ravikant06/kirana-backend:<sha>`; `infra/k8s/deploy.sh [<sha>|undo]`.
 Parked (D83): Stages 8, 9, 12, 13, and B9 (HPA), B10 (Kustomize).
 
@@ -124,7 +125,7 @@ only when its tests in `docs/phase-1-tests.md` pass:
   metrics and logs have a normal baseline.
 - **K5** ✅ Structured logs + correlation: JSON logs (Spring Boot 4 structured logging; kirana-ai
   too), trace id and order id in every line, propagated through Kafka headers to consumers.
-- **K6** Logs pipeline: Helm; Alloy → Loki; Kubernetes events kept; Grafana with Loki.
+- **K6** ✅ Logs pipeline: Helm; Alloy → Loki; Kubernetes events kept; Grafana with Loki.
 - **K7** Metrics: `/actuator/prometheus`, Prometheus, kube-state-metrics; custom gauges (outbox
   backlog, dead letters, circuit breaker state, Kafka consumer lag); Grafana dashboards (latency,
   throughput, errors, Kafka lag, DB pool, JVM, CPU/memory, cache hit ratio).

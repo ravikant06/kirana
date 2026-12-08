@@ -225,4 +225,14 @@ Stages 10–11 (Docker and Kubernetes):
 71. **The endpoint-removal race.** Deleting a pod sends SIGTERM and removes it from the Service at
    the same time; kube-proxy and load balancers learn of the removal a moment later. Stop accepting
    too early and those requests are refused: a short preStop sleep closes the gap.
+72. **The logs pipeline.** App → stdout → container runtime writes a file on the node → an agent per
+   node (DaemonSet) tails it, adds labels, pushes to a store → queried by a UI or an API. Apps never
+   write their own log files in containers: nobody collects them and a restart deletes them.
+73. **Labels vs content (Loki).** Loki indexes only labels (namespace, pod, level): each distinct
+   label set is a stream. Labels must be low-cardinality; ids (trace, order) go in the line or in
+   structured metadata and are filtered at query time. Too many label values = index explosion.
+74. **Kubernetes events are short-lived.** Scheduled, Killing, BackOff, OOMKilling, Unhealthy: the
+   cluster's own record of what it did, deleted after 1 hour. Ship them to the log store or lose them.
+75. **The observability system fails too.** Rate limits silently drop lines (only a metric says so);
+   a restarting log store returns partial results. Missing logs don't prove nothing happened.
 

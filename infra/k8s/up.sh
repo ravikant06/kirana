@@ -50,6 +50,20 @@ step "Envoy Gateway $EG_VERSION (Helm)"
 helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version $EG_VERSION \
   -n envoy-gateway-system --create-namespace --wait
 
+step "observability: Loki, Alloy (logs + events), Grafana (K6), before the apps so startup logs are kept"
+O=$K/observability
+helm repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true
+helm repo add grafana-community https://grafana-community.github.io/helm-charts >/dev/null 2>&1 || true
+helm repo update grafana grafana-community >/dev/null
+kubectl create secret generic grafana-admin -n observability --dry-run=client -o yaml \
+  --from-literal=admin-user=admin --from-literal=admin-password=kirana-grafana | kubectl apply -f -   # dev only
+helm upgrade --install loki grafana/loki --version 7.7.0 -n observability -f $O/loki-values.yaml --wait --timeout 6m
+helm upgrade --install alloy-logs grafana/alloy --version 1.16.0 -n observability -f $O/alloy-logs-values.yaml --wait
+helm upgrade --install alloy-events grafana/alloy --version 1.16.0 -n observability -f $O/alloy-events-values.yaml --wait
+helm upgrade --install grafana grafana-community/grafana --version 14.7.1 -n observability \
+  -f $O/grafana-values.yaml --wait --timeout 6m
+kubectl apply -f $O/grafana-route.yaml
+
 step "apps"
 kubectl apply -f $K/external/payment-mock.yaml -f $K/external/warehouse-mock.yaml
 kubectl apply -f $K/kirana/backend.yaml
@@ -82,6 +96,8 @@ step "smoke test"
 for p in / /api/products /ai/health; do
   printf '%-15s %s\n' "$p" "$(curl -s -o /dev/null -w '%{http_code}' http://localhost$p)"
 done
+printf '%-15s %s\n' "/grafana" "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/grafana/api/health)"
 printf '%-15s %s\n' ":8090/health" "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8090/health)"
 echo
+echo "Grafana: http://localhost/grafana (admin / kirana-grafana)"
 echo "Shop: http://localhost   (first time on a new Qdrant volume: seed the KB, see stage-10.md K2)"

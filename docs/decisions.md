@@ -564,6 +564,20 @@ a 5 s preStop so kube-proxy stops routing before Tomcat stops accepting (2 refus
 the traffic pod during a rollout; 0 of 101,482 after). Cost: every line pays the JSON and MDC
 overhead; trace ids exist only where code passes them (a new async hop needs the same care).
 
+**D90. Logs pipeline: Alloy (DaemonSet + 1 events pod) → Loki single binary on a volume → Grafana at /grafana.** (Ravi, K6)
+Alloy on every node (control plane included) tails `/var/log/pods`, labels each line with namespace,
+pod, container, app, component, node, plus `level` and `service_name` from our ECS JSON; `trace_id` and
+`order_id` go into structured metadata (filterable, never labels: unbounded values would explode the
+index). One more Alloy (1 replica) ships Kubernetes events, which the API server deletes after an
+hour. Loki: single binary, filesystem on a PersistentVolume, 7-day retention, ingestion 16 MB/s
+(the 4 MB/s default dropped 36,998 lines when Alloy first caught up). Grafana: grafana-community
+chart (the grafana/ one is deprecated), Loki data source as a file, behind the Gateway at /grafana.
+Containers log to stdout only (`KIRANA_LOG_FILE=""`). Rejected: MinIO as Loki's store (production-
+like, but one more dependency for the log store), one Alloy reading through the API server (doesn't
+scale), Grafana on its own port (needs a cluster recreate). Cost: one Loki pod, so restarting it
+loses nothing on disk but returns partial query results while it replays its WAL (seen); single-
+node storage, no HA.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

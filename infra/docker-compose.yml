@@ -207,6 +207,7 @@ services:
       WAREHOUSE_URL: http://warehouse-mock:8091
       LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs     # K5: JSON log lines (the Mac process keeps text)
       LOGGING_LEVEL_ORG_HIBERNATE_SQL: INFO
+      KIRANA_LOG_FILE: ""                        # K6: stdout only (docker logs); the Mac keeps the file
     # Real Razorpay keys, if set, stay in backend/.env and arrive at start, never in the image.
     env_file:
       - path: ../backend/.env

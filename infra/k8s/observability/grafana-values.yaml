@@ -1,0 +1,42 @@
+# Grafana (K6, D90): http://localhost/grafana. Chart grafana-community/grafana 14.7.1 (Grafana 13.3)
+# (the chart moved from grafana/helm-charts, where it is deprecated).
+#
+#   helm upgrade --install grafana grafana-community/grafana --version 14.7.1 -n observability \
+#     -f infra/k8s/observability/grafana-values.yaml
+#
+# Login: admin / the password in the Secret grafana-admin (up.sh creates it; dev only).
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+
+# Behind the Gateway at /grafana. The route strips /grafana (like /api and /ai), so Grafana itself
+# serves from "/"; root_url tells it to put /grafana/ in every link and redirect it builds.
+grafana.ini:
+  server:
+    root_url: "http://localhost/grafana/"
+    serve_from_sub_path: false
+  analytics:
+    reporting_enabled: false
+    check_for_updates: false
+
+# Data sources are files, not clicks: recreating the cluster brings them back exactly.
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        type: loki
+        uid: loki
+        url: http://loki.observability:3100
+        access: proxy
+        isDefault: true
+        jsonData:
+          maxLines: 2000
+
+persistence:
+  enabled: false                      # settings live in files above; nothing to keep
+
+resources:
+  requests: { cpu: 50m, memory: 192Mi }
+  limits: { memory: 384Mi }

@@ -106,3 +106,65 @@ kubectl logs -n kirana -l app=backend --tail=-1 --prefix | grep '<trace id>'
 1. A request writes to an outbox; a relay publishes it seconds later; a consumer in another service
    handles it. How do you make all three show up under one trace, and what breaks it?
 2. Why do structured logs need the same field names across services, and who should own that schema?
+
+## K6. Logs pipeline: Alloy → Loki → Grafana
+
+**Built:** namespace `observability`; Helm: `loki` (grafana/loki 7.7.0, Loki 3.6), `alloy-logs` and
+`alloy-events` (grafana/alloy 1.16.0), `grafana` (grafana-community/grafana 14.7.1, Grafana 13.3);
+values in `infra/k8s/observability/`; route `/grafana`; Gateway admits routes from `observability`;
+backend logs to stdout only; all in `up.sh`; `infra/k8s/tests/k6.sh` (8 checks). D90. Run by Claude.
+
+### The picture
+
+```
+every node:  pod stdout → /var/log/pods/…/0.log → alloy-logs (DaemonSet) ─┐  labels: namespace, pod, container,
+                                                                          │  app, component, node, level, service_name
+API server:  Kubernetes events (kept 1 h) → alloy-events (1 pod) ─────────┤  metadata: trace_id, order_id
+                                                                          ▼
+                                                       loki-0 (single binary, 5 Gi volume, 7 days)
+                                                                          ▲
+browser → localhost/grafana → Envoy → grafana ──── Loki data source ──────┘   (the RCA agent: same API)
+```
+
+### Use it
+
+Grafana: **http://localhost/grafana** (admin / kirana-grafana) → Explore → Loki.
+
+```logql
+{namespace="kirana"}                                         # everything from the shop
+{namespace="kirana", level="ERROR"}                          # errors only (level is a label: cheap)
+{namespace="kirana"} | trace_id="4e5526771a78f318eb613492143e2875"   # one request's whole story
+{namespace="kirana"} | order_id="3015"                       # one order, every pod
+{job="kubernetes-events"} |= "OOMKilling"                    # what the cluster did
+{namespace="kirana", app="backend"} | json | message =~ ".*Dead-lettered.*"
+```
+
+### Results
+
+| Test | Result |
+|---|---|
+| Ingestion | a marker written to all 8 kirana pods' stdout: all in Loki after **2 s** |
+| By trace | `|= "<trace id>"` and `| trace_id="…"`: web request + worker relay + worker consumer |
+| Pod restart | deleted pods (frontend, ai-worker, ai-catalog): earlier lines searchable by the old pod name |
+| Kubernetes events | `Killing`, `SuccessfulDelete`, `Scheduled`, `Started` in Loki seconds later; after > 1 h: see below |
+| Loki drops | `loki_discarded_samples_total` 0 after raising the ingestion limit |
+
+### Found on the way
+
+- **36,998 lines dropped** when Alloy first started: it pushed every existing log file at once, over
+  Loki's 4 MB/s default (`loki_discarded_samples_total{reason="rate_limited"}`). Raised to 16 MB/s;
+  steady traffic is far below. ai-catalog's and ai-worker's older lines were the ones lost.
+- **Partial results without an error** right after restarting Loki (WAL replay): a series query missed
+  pods that were there a minute later.
+- Alloy config: `loki.process` needs `forward_to`; the DaemonSet skipped the control-plane node
+  (taint) until it tolerated everything.
+- The Grafana chart moved to `grafana-community`; `grafana/grafana` is deprecated. That repo also
+  has a Grafana MCP server chart (for the RCA agent later).
+- `/health` probe lines have no trace id on purpose (excluded from tracing).
+
+### Interview questions
+
+1. Your log store bill and query latency doubled after someone added `user_id` as a label. Why,
+   and what should they have done instead?
+2. A pod was OOMKilled at 3 a.m.; you look at 9 a.m. `kubectl get events` shows nothing and the pod's
+   logs are from the new container. Where is the evidence, and how do you make sure it exists next time?
