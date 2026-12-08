@@ -54,9 +54,22 @@ def retrying(fn: Callable[[], str], *, attempts: int, base_seconds: float,
     raise AssertionError("unreachable")
 
 
-def consumer_config(group: str) -> dict:
+def client_config() -> dict:
+    """Settings every Kafka client here shares."""
     return {
         "bootstrap.servers": config.KAFKA_BOOTSTRAP,
+        # K5: librdkafka (the C library under confluent-kafka) prints its own lines to stderr in
+        # its own format; this sends them through Python logging, so they come out as ECS JSON too.
+        "logger": logging.getLogger("librdkafka"),
+        # IPv4 only. host.docker.internal also resolves to an IPv6 address the pods can't reach,
+        # and librdkafka tried it first on every connect ("Network is unreachable", then IPv4).
+        "broker.address.family": "v4",
+    }
+
+
+def consumer_config(group: str) -> dict:
+    return {
+        **client_config(),
         "group.id": group,
         "enable.auto.commit": False,             # we commit after the work, never before
         "auto.offset.reset": "earliest",         # a new group starts with events already waiting
@@ -66,8 +79,7 @@ def consumer_config(group: str) -> dict:
 
 def dlt_producer():
     from confluent_kafka import Producer
-    return Producer({"bootstrap.servers": config.KAFKA_BOOTSTRAP,
-                     "acks": "all", "enable.idempotence": True})
+    return Producer({**client_config(), "acks": "all", "enable.idempotence": True})
 
 
 def produce_confirmed(producer, topic: str, **kwargs) -> None:

@@ -48,7 +48,7 @@ spec:
             # Heap = 55% of the container's memory limit (the image's default is 75%). Measured:
             # ~250 MB lives OUTSIDE the heap (metaspace, JIT code, thread stacks, Kafka buffers).
             # 75% of 768 Mi leaves 192 Mi for that, so the pod would be OOMKilled under load.
-            - name: JAVA_TOOL_OPTIONS
+            - name: JAVA_OPTS                 # read by the image's entrypoint (backend/Dockerfile)
               value: "-XX:MaxRAMPercentage=55"
           resources:
             requests:                   # what the scheduler reserves on a node
@@ -109,7 +109,7 @@ spec:
             - secretRef: { name: backend-secrets }
             - secretRef: { name: backend-jwt, optional: true }
           env:                          # jobs and listeners: on by default, nothing to set
-            - name: JAVA_TOOL_OPTIONS
+            - name: JAVA_OPTS
               value: "-XX:MaxRAMPercentage=55"
           resources:
             requests:

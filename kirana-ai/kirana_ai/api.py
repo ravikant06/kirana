@@ -56,13 +56,14 @@ from kirana_ai.schemas import (
 )
 
 log = logging.getLogger("kirana_ai.api")
+# K5: at import, so uvicorn's own startup lines ("Started server process") are JSON too.
+observability.setup("%(levelname)s %(name)s: %(message)s")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Configuration errors fail the start, not the first request: a missing API
     # key or an unknown provider is found here, before any shopper waits on it.
-    observability.setup("%(levelname)s %(name)s: %(message)s")   # K5: ECS JSON in the cluster
     config.require_api_key()
     llm = get_adapter()
     log.info("LLM %s / %s, Qdrant %s, collection %s", llm.provider, llm.model,

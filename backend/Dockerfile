@@ -50,10 +50,14 @@ COPY --from=extract /x/extracted/snapshot-dependencies/ ./
 COPY --from=extract /x/extracted/application/ ./
 
 # The JVM sizes its heap from the container's memory limit, not the Mac's RAM.
-# 75% for the heap leaves room for threads, metaspace and direct buffers.
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+# 75% for the heap leaves room for threads, metaspace and direct buffers. Kubernetes sets 55 (K1).
+# JAVA_OPTS, not JAVA_TOOL_OPTIONS: the JVM announces JAVA_TOOL_OPTIONS on stderr at every start
+# ("Picked up JAVA_TOOL_OPTIONS: ..."), the one log line that wasn't JSON (K5).
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75"
 
 # Documentation only: it doesn't open the port. `-p 8080:8080` (or a Kubernetes Service) does.
 EXPOSE 8080
 
-ENTRYPOINT ["java", "-jar", "application.jar"]
+# A shell expands $JAVA_OPTS, then `exec` replaces itself with java: java stays PID 1 and gets
+# SIGTERM directly (K3's clean shutdown depends on it).
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar application.jar"]

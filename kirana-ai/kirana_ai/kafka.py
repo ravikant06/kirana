@@ -14,6 +14,7 @@ from confluent_kafka import Consumer, KafkaError, KafkaException
 from confluent_kafka.admin import AdminClient, NewTopic
 
 from kirana_ai import config
+from kirana_ai.consumer import client_config
 from kirana_ai.errors import UpstreamUnavailable
 
 # One broker on a laptop, so one copy of each partition.
@@ -21,7 +22,7 @@ REPLICATION = 1
 
 
 def _admin() -> AdminClient:
-    return AdminClient({"bootstrap.servers": config.KAFKA_BOOTSTRAP})
+    return AdminClient(client_config())
 
 
 def ensure_topics() -> dict[str, str]:
@@ -56,7 +57,7 @@ def tail(topic: str, max_messages: int = 20, timeout_s: float = 5.0) -> Iterator
     the offsets of the real worker group: looking at events never consumes them.
     """
     consumer = Consumer({
-        "bootstrap.servers": config.KAFKA_BOOTSTRAP,
+        **client_config(),
         "group.id": f"kirana-ai-tail-{uuid.uuid4().hex[:8]}",
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,
