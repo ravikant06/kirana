@@ -908,3 +908,58 @@ kubectl run ai-seed-kb -n kirana --rm -i --restart=Never --image=kirana-ai:dev \
    answer arrive at once, or cut off after 15 s. Where do you look, and what do you change?
 2. Ingress vs Gateway API: why split GatewayClass / Gateway / HTTPRoute into three objects, and who
    owns each in a company with a platform team?
+
+## K3 (= B8). CI, deploy by SHA, rollouts
+
+**Built:** `.github/workflows/backend.yml` (test → multi-arch image `ghcr.io/ravikant06/kirana-backend:<sha>`);
+`infra/k8s/deploy.sh [<sha>|undo]`; SIGTERM → clean exit 0 (`KiranaApplication`); Dockerfile builds
+Maven on the builder's platform; `infra/k8s/tests/k3.sh` (9 checks) + `rollout_load.py`. Decision D87.
+Run by Claude.
+
+### The flow
+
+```
+git push ──► Actions: mvn verify (Testcontainers) ──green──► build amd64+arm64 ──► GHCR :<sha>
+                                   └─red──► no image (the bad-deploy commit stopped here)
+infra/k8s/deploy.sh <sha> ──► patch image + change-cause ──► rolling update ──► rollout history
+infra/k8s/deploy.sh undo  ──► previous revision, cause "rollback from <sha>"
+```
+
+### Results
+
+| Test | Result |
+|---|---|
+| CI | test 131 s, image 68 s (cached); the bug commit failed `Stage2IntegrationTest` → no image |
+| Deploy by SHA | pods run `:<sha>`; `rollout history` shows `deploy <sha>: <commit subject> (who, when)` |
+| Rollout under load (2 web pods, 10 clients) | **0 failed of 73,393**; old pods end **Completed, exit 0** (before: `Error`, 143) |
+| Bad deploy + undo | misspelled sort property, built with tests skipped: pods Running and Ready, every product page **500** (`PropertyReferenceException: createAt`); `deploy.sh undo`: 200 again in **20 s** |
+| Flyway, old + new pods | additive V11 applied by the first new pod while old ones served: **0 failed of 152,864**; rollback to V10 code also works (`Schema has a version (11) newer than ... (10)`: a warning) |
+
+### Found on the way
+
+- **Zero failures even before**: Boot 4 already shuts down gracefully (readiness off, in-flight
+  requests finish). The real problem was only the exit code: every normal deploy looked like a crash.
+- **First CI image was amd64 only** → `ImagePullBackOff`, "no match for platform in manifest". Users
+  saw nothing (web's old pods stayed), but the worker (`Recreate`) was down until `rollout undo`.
+  deploy.sh now refuses an image without the nodes' CPU.
+- **Change cause trap**: annotating before `set image` stamped the new cause on the previous revision
+  too; `rollout undo` kept the bad deploy's cause on the rollback. Both fixed in deploy.sh.
+- The ready-but-wrong deploy is invisible to probes: only error rate shows it (K7 metrics, K9 alert).
+- My own slip: named the drill migration V10, which already existed (`V10__auth.sql`); CI failed
+  with "Found more than one migration with version 10" before anything reached the cluster.
+
+### Run it
+
+```bash
+infra/k8s/deploy.sh               # deploy the last backend commit's CI image
+bash infra/k8s/tests/k3.sh        # 9 checks, ~3 min
+infra/k8s/deploy.sh undo          # roll back one revision
+kubectl rollout history deploy/backend-web -n kirana
+```
+
+### Interview questions
+
+1. A deploy goes out, all pods are Running and Ready, and checkout error rate jumps to 30%. Walk
+   through how you find that it was the deploy, which commit, and how you get back.
+2. You need to rename a column used by the running code, with zero downtime and the option to roll
+   back at every step. Which releases and migrations do you ship, in what order?

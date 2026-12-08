@@ -28,7 +28,9 @@ spec:
     spec:
       containers:
         - name: backend
-          image: kirana-backend:dev           # built from backend/Dockerfile, loaded with kind load
+          # Local build (kind load). Deploys use CI images by SHA: infra/k8s/deploy.sh <sha> (K3).
+          # Re-applying this file puts :dev back; run deploy.sh again afterwards.
+          image: kirana-backend:dev
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080

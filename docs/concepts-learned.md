@@ -190,4 +190,20 @@ Stages 10–11 (Docker and Kubernetes):
 58. **"Running" is not "reachable".** A pod can be healthy while users can't reach it: the dead
    port-forward, the load balancer still pointing at node IPs from before a Docker restart. Follow
    the request hop by hop (browser → proxy → Service → pod) instead of trusting pod status.
+59. **Immutable image tags = "what changed".** Tag each image with the commit SHA and never move it:
+   the running image names the exact code, `git show <sha>` shows the change. `:latest` answers nothing.
+60. **Multi-arch images.** A tag can hold several variants (amd64, arm64); each node pulls its own.
+   Built for one CPU only → `ImagePullBackOff`, "no match for platform in manifest". JVM bytecode is
+   portable, so only the runtime stage needs building per platform.
+61. **Rolling update safety.** New pods that never become ready (bad image, crash) never take
+   traffic, and old pods stay: a stuck rollout, not an outage. A pod that is ready but wrong (500s)
+   is not caught by probes at all: only error rates catch it, and `rollout undo` fixes it (20 s).
+62. **Exit codes on shutdown.** SIGTERM kills the JVM with 143 (128+15) even after a clean shutdown,
+   so Kubernetes says `Error`. Handle SIGTERM, close the app, exit 0: then `Error` means a real crash.
+63. **Change cause and rollout history.** `kubernetes.io/change-cause` is copied onto revisions by
+   the controller: set it in the same patch as the image, or it rewrites the previous revision; a
+   plain `rollout undo` keeps the bad deploy's cause unless you set a new one.
+64. **Migrations during rolling updates (expand/contract).** Old and new pods share one schema for a
+   while, and a rollback runs old code on the new schema. Only additive changes are safe in one step
+   (Flyway skips "future" versions on rollback); renames and drops take several releases.
 

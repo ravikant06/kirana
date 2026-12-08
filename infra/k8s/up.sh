@@ -67,6 +67,13 @@ kubectl wait -n kirana --for=condition=Programmed gateway/kirana --timeout=3m
 kubectl wait -n envoy-gateway-system pod -l gateway.envoyproxy.io/owning-gateway-name=kirana \
   --for=condition=Ready --timeout=3m
 
+step "backend: the CI image of the last backend commit, by SHA (K3), if CI has pushed one"
+if docker manifest inspect "ghcr.io/ravikant06/kirana-backend:$(git log -1 --format=%H -- backend .github/workflows/backend.yml)" >/dev/null 2>&1; then
+  infra/k8s/deploy.sh
+else
+  echo "no CI image yet: backend stays on the local kirana-backend:dev"
+fi
+
 step "smoke test"
 for p in / /api/products /ai/health; do
   printf '%-15s %s\n' "$p" "$(curl -s -o /dev/null -w '%{http_code}' http://localhost$p)"

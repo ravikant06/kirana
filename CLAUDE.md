@@ -92,8 +92,9 @@ runbooks, service catalog), and **ground truth** (an incident lab). Do not build
 Phase 1; its problem definition is `kirana-rca/docs/PROBLEM.md` and its plan comes after K10.
 Ravi wants to move quickly: when he asks, run the experiments yourself and report the results.
 
-Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1, K2 (`docs/stage-10.md`).
+Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1–K3 (`docs/stage-10.md`).
 Whole cluster from nothing: `infra/k8s/up.sh [--reset]`; shop at http://localhost.
+Backend deploys: CI pushes `ghcr.io/ravikant06/kirana-backend:<sha>`; `infra/k8s/deploy.sh [<sha>|undo]`.
 Parked (D83): Stages 8, 9, 12, 13, and B9 (HPA), B10 (Kustomize).
 
 Settled (Ravi):
@@ -116,7 +117,7 @@ only when its tests in `docs/phase-1-tests.md` pass:
   temporary `-Xmx384m`); drills: OOMKilled, CrashLoopBackOff (the agent's first incident types).
 - **K2 = B7** ✅ Frontend (nginx) and kirana-ai in the cluster; Gateway API: `/` → frontend,
   `/api` → backend-web, `/ai` → kirana-ai. No more port-forwards or Vite for the shop.
-- **K3 = B8** GitHub Actions CI (test, build, image tag = git SHA, push to GHCR); rolling update
+- **K3 = B8** ✅ GitHub Actions CI (test, build, image tag = git SHA, push to GHCR); rolling update
   under load, graceful shutdown (pods end in `Error`, exit 143, today), `rollout undo`, change
   cause recorded per deploy; Flyway with old and new pods on one schema.
 - **K4** Traffic generator: a pod running steady shopping traffic (reuse `infra/perf`), so

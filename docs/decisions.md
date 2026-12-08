@@ -527,6 +527,18 @@ on macOS it publishes a LoadBalancer on a random host port that changed on every
 (three in one session), which broke the shop URL and payment's fixed `checkout-url`. Cost: NodePort
 instead of a cloud-style LoadBalancer; changing ports means recreating the cluster (`up.sh --reset`).
 
+**D87. Backend CI/CD: GitHub Actions → GHCR by git SHA, deployed by hand with a recorded cause.** (Ravi, K3)
+Every push that changes `backend/` runs `mvn verify` (Testcontainers on the runner) and, if green,
+pushes `ghcr.io/ravikant06/kirana-backend:<full sha>` for linux/amd64 and linux/arm64 (kind on Apple
+Silicon). Tags are never moved; no `:latest`. The package is public (the repo is), so kind pulls with
+no secret. CI never touches the cluster: `infra/k8s/deploy.sh <sha>` sets image + change-cause in one
+patch; `deploy.sh undo` records the rollback. Only the backend is built in CI (Ravi); frontend and
+kirana-ai stay local `:dev` images. SIGTERM exits 0 after Spring's graceful shutdown, so a normal
+deploy ends pods `Completed`, not `Error 143` (noise to anyone reading pod status). Schema changes
+during a rolling update must be additive (expand/contract): old pods run against the new schema, and
+a rollback runs old code against it too. Cost: deploys are manual (no GitOps); the image↔commit link
+holds only for the backend.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.
