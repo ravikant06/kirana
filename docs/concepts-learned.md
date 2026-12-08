@@ -214,4 +214,15 @@ Stages 10–11 (Docker and Kubernetes):
 67. **ConfigMap as a live control.** A ConfigMap mounted as a directory is rewritten in place by the
    kubelet (within about a minute); an app that re-reads the file changes behaviour with no restart.
    Env vars and `subPath` mounts don't update.
+68. **Structured logs.** One JSON object per line with fixed field names (ECS: `log.level`,
+   `service.name`, `service.node.name`, `trace.id`): logs become queryable data, and two services in
+   two languages answer the same query. Every line, or the pipeline needs a second parser.
+69. **Trace context (W3C).** `traceparent` = version-traceid-spanid-flags. Each hop continues the
+   trace id and starts its own span. Libraries pass it over HTTP and Kafka headers; across an
+   asynchronous gap they can't see (the outbox), you store it and restore it yourself.
+70. **MDC.** A per-thread map the logger adds to every line (trace id, order id). Pooled threads
+   reuse it, so whatever you put in, you must remove.
+71. **The endpoint-removal race.** Deleting a pod sends SIGTERM and removes it from the Service at
+   the same time; kube-proxy and load balancers learn of the removal a moment later. Stop accepting
+   too early and those requests are refused: a short preStop sleep closes the gap.
 

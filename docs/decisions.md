@@ -549,6 +549,21 @@ mix live in a mounted ConfigMap re-read on change (picked up in 7–42 s, no res
 100-line script covers; the payment flow needs custom steps anyway). Cost: one generator pod is one
 client source (no geographic or device variety); load is shaped by hand, not replayed from real traffic.
 
+**D89. Logs: ECS JSON with OpenTelemetry trace ids, carried through the outbox.** (Ravi, K5)
+Backend: Micrometer Tracing with the OTel bridge (W3C `traceparent`), Kafka template and listener
+observation, sampling 1.0, no exporter until K8. The outbox stores the writing request's
+`traceparent` (V11) and the relay sends inside it, so web → relay → consumer share one trace id;
+`order.id` is in the log context for `/orders/{id}`, new orders, the relay and orders/payments
+records. kirana-ai (Ravi: now, not later): the same ECS fields from its own formatter, FastAPI and
+httpx instrumentation, `traceparent` continued from Kafka headers. JSON only where an env var asks
+(cluster, compose); the Mac keeps text (D80). Hibernate SQL logging off in the cluster. Rejected: an
+own correlation id (K8 would replace it), Logstash's flat format (not a standard; Python would copy
+it by hand). Found: Boot drops trace propagation when tracing export is disabled; the JVM prints
+`JAVA_TOOL_OPTIONS` on stderr (now `JAVA_OPTS`); librdkafka prints outside Python logging; web needs
+a 5 s preStop so kube-proxy stops routing before Tomcat stops accepting (2 refused connections from
+the traffic pod during a rollout; 0 of 101,482 after). Cost: every line pays the JSON and MDC
+overhead; trace ids exist only where code passes them (a new async hop needs the same care).
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

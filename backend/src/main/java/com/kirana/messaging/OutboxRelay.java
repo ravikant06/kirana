@@ -98,7 +98,8 @@ public class OutboxRelay {
                     jdbc.update("UPDATE outbox SET published_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?",
                             java.sql.Timestamp.from(Instant.now()), r.id());
                     ok++;
-                    log.info("Outbox relay: {} for order {} -> {} partition {} offset {} (event {})", r.type(), r.key(),
+                    log.info("Outbox relay: {} for {} {} -> {} partition {} offset {} (event {})", r.type(),
+                            orderIdOf(r) != null ? "order" : "key", r.key(),
                             stored.topic(), stored.partition(), stored.offset(), r.eventId());
                 } catch (Exception e) {
                     String reason = e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage());

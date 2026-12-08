@@ -58,6 +58,14 @@ spec:
               memory: 768Mi             # = request: this memory is really reserved, never overcommitted
               # No CPU limit, on purpose: a CPU limit throttles the JVM (slow startup, latency spikes
               # under GC) even when the node has idle cores. The request still decides placement.
+          # K5: on delete, Kubernetes sends SIGTERM and removes the pod from the Service at the same
+          # time; kube-proxy on every node updates its rules a moment later. Spring stops accepting
+          # connections right away, so a caller that goes straight to the Service (the traffic pod)
+          # got "Connection refused" in that gap during a rollout (Envoy hid it in K3). Wait 5 s
+          # first: the pod keeps serving until every node has stopped sending it new connections.
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
           # startupProbe: "has it finished starting?" Checked every 2 s, allowed 60 failures
           # (2 minutes). Liveness and readiness wait until it passes, so a slow start (cold JVM,
           # Flyway migrations) is never mistaken for a hung app.

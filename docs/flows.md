@@ -383,13 +383,13 @@ sequenceDiagram
     participant C as A consumer group
 
     rect rgba(0,160,0,0.12)
-    S->>PG: business change + INSERT outbox (event_id, topic, key = order id, payload) — one TX
+    S->>PG: business change + INSERT outbox (event_id, topic, key = order id, payload, traceparent) — one TX
     end
     rect rgba(255,160,0,0.12)
     Note over RL,PG: TX-relay (holds row locks while sending)
     RL->>PG: SELECT … WHERE published_at IS NULL ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED
     loop each row, in order
-        RL->>K: ⇢ net · send (key, value, headers event-id / event-type), wait for ack (acks=all, idempotent producer)
+        RL->>K: ⇢ net · send in the row's trace (headers event-id / event-type / traceparent), wait for ack (acks=all, idempotent)
         RL->>PG: UPDATE outbox SET published_at = now()
     end
     end
@@ -409,6 +409,7 @@ sequenceDiagram
 | consumer failure | retry, then dead-letter topic; re-drive from the lab |
 | a crashed consumer's partitions | moved to another instance after the 10 s session timeout |
 | tables don't grow forever | hourly: delete published outbox rows and processed_events older than 7 days |
+| one trace id from request to consumer (K5) | the row stores the request's W3C `traceparent`; the relay sends inside it, Kafka observation adds the `traceparent` header, the consumer continues it (kirana-ai's too). Logs: same `trace.id` in web, relay, consumer |
 
 ---
 
