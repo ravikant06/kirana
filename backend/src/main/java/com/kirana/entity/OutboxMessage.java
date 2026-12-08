@@ -52,16 +52,26 @@ public class OutboxMessage {
     @Column(length = 500)
     private String lastError;
 
+    /** K5: the writing request's W3C traceparent; the relay continues this trace. */
+    @Column(length = 55)
+    private String traceparent;
+
     protected OutboxMessage() {
         // for JPA
     }
 
     public OutboxMessage(UUID eventId, String topic, String messageKey, String eventType, String payload) {
+        this(eventId, topic, messageKey, eventType, payload, null);
+    }
+
+    public OutboxMessage(UUID eventId, String topic, String messageKey, String eventType, String payload,
+                         String traceparent) {
         this.eventId = eventId;
         this.topic = topic;
         this.messageKey = messageKey;
         this.eventType = eventType;
         this.payload = payload;
+        this.traceparent = traceparent;
     }
 
     public Long getId() { return id; }
@@ -73,5 +83,6 @@ public class OutboxMessage {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getPublishedAt() { return publishedAt; }
     public int getAttempts() { return attempts; }
+    public String getTraceparent() { return traceparent; }
     public String getLastError() { return lastError; }
 }

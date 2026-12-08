@@ -109,6 +109,25 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- K5: OpenTelemetry trace context through Micrometer Tracing. Every request, scheduled
+             job and Kafka record gets a W3C trace id (traceparent), in the log context (MDC) and
+             in outgoing HTTP and Kafka headers. No exporter yet: K8 adds sending spans to Tempo. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-micrometer-tracing-opentelemetry</artifactId>
+        </dependency>
+        <dependency>
+            <!-- Micrometer's Tracer API implemented by OpenTelemetry (the module above configures it) -->
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+        </dependency>
+        <dependency>
+            <!-- K5 tests: @AutoConfigureTracing turns tracing on in a test (it is off by default) -->
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-micrometer-tracing-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

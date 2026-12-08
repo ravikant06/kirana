@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import com.kirana.config.TraceContextSupport;
 import com.kirana.entity.OutboxMessage;
 import com.kirana.repository.OutboxRepository;
 import org.springframework.stereotype.Component;
@@ -23,10 +24,12 @@ public class OutboxWriter {
 
     private final OutboxRepository outbox;
     private final JsonMapper json;
+    private final TraceContextSupport traces;
 
-    public OutboxWriter(OutboxRepository outbox, JsonMapper json) {
+    public OutboxWriter(OutboxRepository outbox, JsonMapper json, TraceContextSupport traces) {
         this.outbox = outbox;
         this.json = json;
+        this.traces = traces;
     }
 
     @Transactional(propagation = Propagation.REQUIRED)
@@ -44,6 +47,8 @@ public class OutboxWriter {
         envelope.put(aggregate + "Id", id);
         envelope.put("data", data);
         // saveAndFlush: a duplicate eventId fails here, inside the caller's code, not later at commit.
-        outbox.saveAndFlush(new OutboxMessage(eventId, topic, Long.toString(id), type, json.writeValueAsString(envelope)));
+        // K5: the current request's trace rides along, so the relay can continue it (TraceContextSupport).
+        outbox.saveAndFlush(new OutboxMessage(eventId, topic, Long.toString(id), type, json.writeValueAsString(envelope),
+                traces.currentTraceparent()));
     }
 }

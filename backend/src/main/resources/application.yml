@@ -67,6 +67,12 @@ spring:
       # Stage 11 B5 (D79): false on backend-web pods, so only backend-worker consumes. Scaling or
       # redeploying web then never makes Kafka rebalance the consumer groups.
       auto-startup: ${KAFKA_LISTENERS_ENABLED:true}
+      # K5: each record is handled inside a span continued from its traceparent header, so the
+      # consumer's log lines carry the producer's trace id.
+      observation-enabled: true
+    template:
+      # K5: every send gets a producer span and a traceparent header (W3C trace context).
+      observation-enabled: true
 
   task:
     scheduling:
@@ -205,8 +211,34 @@ management:
       # restarts can't fix. Dependency problems show up as errors and metrics instead (K7).
       probes:
         enabled: true
+  # K5: a trace id for every request, scheduled job run and Kafka record (OpenTelemetry, W3C).
+  # Sampling 1.0: every trace is recorded. There is no exporter on the classpath yet, so spans go
+  # nowhere (K8 adds Tempo and revisits the rate); today the ids are for correlating log lines.
+  # Don't set tracing.export.enabled=false: Boot then also drops trace PROPAGATION (headers), found
+  # by TracePropagationIntegrationTest.
+  tracing:
+    sampling:
+      probability: 1.0
+  logging:
+    export:
+      otlp:
+        enabled: false        # logs go to stdout, collected by Alloy (K6), not pushed over OTLP
 
 logging:
+  # K5: in the cluster and compose, console lines are JSON in Elastic Common Schema (ECS): set by
+  # LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs (backend-config). On the Mac it is unset: text, as before.
+  # Field names match kirana-ai's, so one query works for both services.
+  structured:
+    ecs:
+      service:
+        name: kirana-backend           # kirana-ai logs as kirana-ai
+        node-name: ${HOSTNAME:local}   # the pod name in Kubernetes
+    json:
+      rename:
+        # Micrometer puts these in the MDC as traceId / spanId; ECS names them trace.id / span.id.
+        traceId: trace.id
+        spanId: span.id
+        orderId: order.id
   # Also write the log to a file (backend/logs/kirana.log when started from backend/), so the
   # Stage 6 flow can be followed with tail + grep instead of the scrolling terminal.
   file:

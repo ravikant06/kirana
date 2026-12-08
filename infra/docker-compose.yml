@@ -27,6 +27,7 @@ x-kirana-ai: &kirana-ai
     KIRANA_API_URL: http://backend:8080
     MINIO_ENDPOINT: minio:9000                # what kirana-ai calls
     MINIO_PUBLIC_URL: http://localhost:9000   # what the browser uses (it runs on the Mac)
+    LOG_FORMAT: ecs                           # K5: JSON log lines
   depends_on:
     postgres: { condition: service_healthy }
     backend: { condition: service_healthy }
@@ -204,6 +205,8 @@ services:
       # STORAGE_ENDPOINT stays http://localhost:9000: signed image URLs are for the browser.
       PAYMENT_MOCK_URL: http://payment-mock:8090
       WAREHOUSE_URL: http://warehouse-mock:8091
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs     # K5: JSON log lines (the Mac process keeps text)
+      LOGGING_LEVEL_ORG_HIBERNATE_SQL: INFO
     # Real Razorpay keys, if set, stay in backend/.env and arrive at start, never in the image.
     env_file:
       - path: ../backend/.env

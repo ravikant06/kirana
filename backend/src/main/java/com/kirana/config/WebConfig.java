@@ -16,16 +16,20 @@ public class WebConfig implements WebMvcConfigurer {
     private final RateLimitInterceptor rateLimit;
     private final PermissionInterceptor permissions;
     private final CurrentUserResolver currentUser;
+    private final OrderLogContext orderLogContext;
 
-    public WebConfig(RateLimitInterceptor rateLimit, PermissionInterceptor permissions, CurrentUserResolver currentUser) {
+    public WebConfig(RateLimitInterceptor rateLimit, PermissionInterceptor permissions, CurrentUserResolver currentUser,
+                     OrderLogContext orderLogContext) {
         this.rateLimit = rateLimit;
         this.permissions = permissions;
         this.currentUser = currentUser;
+        this.orderLogContext = orderLogContext;
     }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         // Permissions first: an anonymous or forbidden call never spends a rate-limit token.
+        registry.addInterceptor(orderLogContext);   // K5: order.id in the log context, before anything logs
         registry.addInterceptor(permissions);
         registry.addInterceptor(rateLimit);
     }

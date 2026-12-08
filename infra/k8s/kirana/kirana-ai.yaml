@@ -21,6 +21,7 @@ data:
   KIRANA_API_URL: http://backend-web:8080   # also where it fetches the JWT public keys (JWKS)
   MINIO_ENDPOINT: minio:9000                # what kirana-ai calls
   MINIO_PUBLIC_URL: http://localhost:9000   # what the BROWSER uses in upload links (your Mac)
+  LOG_FORMAT: ecs                           # K5: JSON lines, same fields as the backend
 ---
 # One-time setup, as a Job: run to completion, retried on failure, never restarted once done.
 # Both steps are idempotent (Alembic skips applied migrations; existing topics/bucket are kept),

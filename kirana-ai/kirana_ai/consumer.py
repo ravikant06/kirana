@@ -16,7 +16,7 @@ import signal
 import time
 from collections.abc import Callable
 
-from kirana_ai import config
+from kirana_ai import config, observability
 
 log = logging.getLogger("kirana_ai.consumer")
 
@@ -89,7 +89,7 @@ def run(topic: str, group: str, dlt: str, process: Callable[[bytes, Callable], s
     """Consume `topic` as a member of `group` until stopped. process() must handle a message completely."""
     from confluent_kafka import Consumer, KafkaError
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    observability.setup("%(asctime)s %(levelname)s %(message)s")   # K5: ECS JSON in the cluster
     # One line per message is the useful signal; per-HTTP-request lines from the SDKs drown it.
     for noisy in ("httpx", "httpcore", "google_genai", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
@@ -132,12 +132,15 @@ def run(topic: str, group: str, dlt: str, process: Callable[[bytes, Callable], s
                 # If that raised, process() raises too: no commit, the worker stops, and the
                 # message is read again on restart. Losing it is the one unacceptable outcome.
 
-            started = time.perf_counter()
-            outcome = process(msg.value(), dead_letter)
-            consumer.commit(message=msg, asynchronous=False)
-            log.info("p%d@%d %s -> %s (%d ms)", msg.partition(), msg.offset(),
-                     msg.key().decode() if msg.key() else "-", outcome,
-                     (time.perf_counter() - started) * 1000)
+            # K5: continue the producer's trace (the backend relay's traceparent header), so these
+            # lines share the trace id of the request that changed the product.
+            with observability.continue_trace_from_kafka(msg.headers(), f"consume {msg.topic()}"):
+                started = time.perf_counter()
+                outcome = process(msg.value(), dead_letter)
+                consumer.commit(message=msg, asynchronous=False)
+                log.info("p%d@%d %s -> %s (%d ms)", msg.partition(), msg.offset(),
+                         msg.key().decode() if msg.key() else "-", outcome,
+                         (time.perf_counter() - started) * 1000)
     finally:
         log.info("stopping: leaving the group")
         consumer.close()          # commits nothing extra; hands our partitions to the others

@@ -132,6 +132,9 @@ public class OrderService {
         Order order = new Order(user, Instant.now().plus(paymentWindow));
         byProductId.forEach(line -> order.addLine(line.getProduct(), line.getQuantity()));
         orders.save(order);
+        // K5: from here on, this request's log lines carry the new order's id (cleared at the end
+        // of the request by OrderLogContext).
+        org.slf4j.MDC.put(com.kirana.config.OrderLogContext.MDC_KEY, String.valueOf(order.getId()));
 
         Instant now = Instant.now();
         for (CartItem line : byProductId) {

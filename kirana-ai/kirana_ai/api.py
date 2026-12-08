@@ -32,7 +32,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from kirana_ai import actions, auth, chat, config, kb, memory, policy
+from kirana_ai import actions, auth, chat, config, kb, memory, observability, policy
 from kirana_ai.db.models import DocType, Document
 from kirana_ai.db.models import Message as MessageRow
 from kirana_ai.errors import UpstreamUnavailable
@@ -62,7 +62,7 @@ log = logging.getLogger("kirana_ai.api")
 async def lifespan(_app: FastAPI):
     # Configuration errors fail the start, not the first request: a missing API
     # key or an unknown provider is found here, before any shopper waits on it.
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    observability.setup("%(levelname)s %(name)s: %(message)s")   # K5: ECS JSON in the cluster
     config.require_api_key()
     llm = get_adapter()
     log.info("LLM %s / %s, Qdrant %s, collection %s", llm.provider, llm.model,
@@ -71,6 +71,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Kirana AI", version="0.1.0", lifespan=lifespan)
+observability.instrument_fastapi(app)      # K5: every request in a trace (continues traceparent)
 
 # Phase 5: the caller is whoever Kirana's signed token says, verified on every request, and may
 # do what the token's permissions (`scope`) allow. X-User-Id is not read at all: once a tool can

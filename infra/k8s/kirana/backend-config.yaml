@@ -31,3 +31,8 @@ data:
   # The mocks live in another namespace, so the name needs ".external".
   PAYMENT_MOCK_URL: http://payment-mock.external:8090
   WAREHOUSE_URL: http://warehouse-mock.external:8091
+  # K5: console logs as JSON (Elastic Common Schema) with trace.id, span.id, order.id. The Mac,
+  # with nothing set, keeps text. Hibernate's one-line-per-SQL-statement logging (Stage 1) is off
+  # here: at steady traffic it would be most of the log volume.
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+  LOGGING_LEVEL_ORG_HIBERNATE_SQL: INFO

@@ -19,6 +19,11 @@ dependencies = [
     "httpx>=0.27",
     "PyJWT[crypto]>=2.9",      # Phase 5: verify Kirana's RS256 tokens against its JWKS
     "fastembed>=0.5",          # local cross-encoder reranker (ONNX, no torch)
+    # K5: W3C trace context in logs, from HTTP and Kafka headers (no exporter until K8)
+    "opentelemetry-api>=1.27",
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-instrumentation-fastapi>=0.48b0",
+    "opentelemetry-instrumentation-httpx>=0.48b0",
 ]
 
 [project.optional-dependencies]

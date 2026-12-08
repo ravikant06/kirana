@@ -4,10 +4,12 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import com.kirana.config.TraceContextSupport;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,7 +41,8 @@ public class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
-    private record Row(long id, String eventId, String topic, String key, String type, String payload) {
+    private record Row(long id, String eventId, String topic, String key, String type, String payload,
+                       String traceparent) {
     }
 
     private final JdbcTemplate jdbc;
@@ -47,13 +50,16 @@ public class OutboxRelay {
     private final TransactionTemplate tx;
     private final int batchSize;
     private final boolean scheduled;
+    private final TraceContextSupport traces;
 
     public OutboxRelay(JdbcTemplate jdbc, KafkaTemplate<String, String> kafka, TransactionTemplate tx,
                        @Value("${kirana.outbox.batch-size:100}") int batchSize,
-                       @Value("${kirana.outbox.relay-enabled:true}") boolean scheduled) {
+                       @Value("${kirana.outbox.relay-enabled:true}") boolean scheduled,
+                       TraceContextSupport traces) {
         this.jdbc = jdbc;
         this.kafka = kafka;
         this.tx = tx;
+        this.traces = traces;
         this.batchSize = batchSize;
         this.scheduled = scheduled;
     }
@@ -69,17 +75,21 @@ public class OutboxRelay {
     public int publishBatch() {
         Integer sent = tx.execute(status -> {
             List<Row> rows = jdbc.query("""
-                    SELECT id, event_id, topic, message_key, event_type, payload
+                    SELECT id, event_id, topic, message_key, event_type, payload, traceparent
                     FROM outbox
                     WHERE published_at IS NULL
                     ORDER BY id
                     LIMIT ?
                     FOR UPDATE SKIP LOCKED
                     """, (rs, i) -> new Row(rs.getLong("id"), rs.getString("event_id"), rs.getString("topic"),
-                    rs.getString("message_key"), rs.getString("event_type"), rs.getString("payload")), batchSize);
+                    rs.getString("message_key"), rs.getString("event_type"), rs.getString("payload"),
+                    rs.getString("traceparent")), batchSize);
             int ok = 0;
             for (Row r : rows) {
-                try {
+                // K5: send inside the writing request's trace (the KafkaTemplate's observation adds
+                // a producer span and the traceparent header), with the order id in the log context.
+                try (TraceContextSupport.Scope trace = traces.continueTrace(r.traceparent(), "outbox publish " + r.topic());
+                     MDC.MDCCloseable order = orderIdOf(r) == null ? null : MDC.putCloseable("orderId", orderIdOf(r))) {
                     ProducerRecord<String, String> record = new ProducerRecord<>(r.topic(), r.key(), r.payload());
                     record.headers().add("event-id", r.eventId().getBytes());
                     record.headers().add("event-type", r.type().getBytes());
@@ -105,5 +115,10 @@ public class OutboxRelay {
             log.info("Outbox relay: published {} event(s)", sent);
         }
         return sent == null ? 0 : sent;
+    }
+
+    /** orders.v1 and payments.v1 are keyed by order id; other topics (catalog.v1) are not. */
+    private static String orderIdOf(Row r) {
+        return Topics.ORDERS.equals(r.topic()) || Topics.PAYMENTS.equals(r.topic()) ? r.key() : null;
     }
 }
