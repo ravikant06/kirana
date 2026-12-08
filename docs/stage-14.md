@@ -146,7 +146,7 @@ Grafana: **http://localhost/grafana** (admin / kirana-grafana) → Explore → L
 | Ingestion | a marker written to all 8 kirana pods' stdout: all in Loki after **2 s** |
 | By trace | `|= "<trace id>"` and `| trace_id="…"`: web request + worker relay + worker consumer |
 | Pod restart | deleted pods (frontend, ai-worker, ai-catalog): earlier lines searchable by the old pod name |
-| Kubernetes events | `Killing`, `SuccessfulDelete`, `Scheduled`, `Started` in Loki seconds later; after > 1 h: see below |
+| Kubernetes events | in Loki seconds later. **After 65 min**: `kubectl get events` for the deleted ai-worker pod → 0 (API server dropped them); Loki → `Killing`, `SuccessfulDelete` still there |
 | Loki drops | `loki_discarded_samples_total` 0 after raising the ingestion limit |
 
 ### Found on the way
@@ -161,6 +161,10 @@ Grafana: **http://localhost/grafana** (admin / kirana-grafana) → Explore → L
 - The Grafana chart moved to `grafana-community`; `grafana/grafana` is deprecated. That repo also
   has a Grafana MCP server chart (for the RCA agent later).
 - `/health` probe lines have no trace id on purpose (excluded from tracing).
+- **OOMKilled is not an event.** OOM drill (web limit 350 Mi): `describe` shows `Reason: OOMKilled,
+  Exit Code: 137`, but events only say `BackOff` / `Unhealthy`, and the app's log just stops (the
+  kernel kills it; nothing is logged). Once the pod is gone, the reason is gone: K7's
+  kube-state-metrics (`kube_pod_container_status_last_terminated_reason`) keeps it.
 
 ### Interview questions
 
