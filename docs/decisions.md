@@ -608,6 +608,21 @@ Rejected: export straight to Tempo, the Java agent, Tempo's metrics generator (s
 Cost: two more pods; every request's spans stored (fine at this volume, not at scale: head or tail
 sampling then); the payment and warehouse mocks aren't instrumented, so traces end at their door.
 
+**D93. K9-lite: alert rules without notifications, a runbook per alert, a service catalog. No webhook, no SLOs.** (Ravi, K9)
+The RCA agent is started by a person (Slack, CLI, MCP), never by an alert (Ravi), so nothing has to
+push alerts anywhere: no Alertmanager, no webhook. Alert rules are kept anyway (Claude's push, Ravi
+agreed): 12 Prometheus rules (`alert-rules.yaml`, a second values file) that define "broken" in
+numbers, so a person or the agent reads `ALERTS{alertstate="firing"}` as the first evidence instead
+of guessing what normal is. Each alert has `severity` (page/ticket), `service` (a catalog name) and
+`runbook` (a path in `docs/runbooks/`). Thresholds sit well above the K4 baseline, with `for:`
+windows against blips. Runbooks: one page per alert, same shape (means, users feel, check with exact
+queries, causes → fix). Service catalog: `docs/service-catalog.yaml`, every Deployment plus the
+compose infrastructure and Gemini, with dependencies (how used, what happens when down), owner,
+signals (Loki/Prometheus/Tempo selectors) and alerts; `k9.sh` fails if it drifts from the cluster.
+Rejected: Alertmanager + webhook (no consumer), SLO burn-rate alerting (the most complex part,
+unused by the agent), Backstage (a YAML file is enough for one team). Cost: nobody is told when
+something breaks; someone has to look or ask. Adding a webhook later is Alertmanager + one receiver.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

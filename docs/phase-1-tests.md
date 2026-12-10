@@ -70,10 +70,10 @@ kirana-ai test suites green. Results are recorded in `docs/stage-10.md` (K1–K3
 | Latency cause | Toxiproxy +500 ms on Redis | the slow Redis span is visible |
 | Log ↔ trace | click a trace_id in Loki | opens the trace in Tempo |
 
-## K9. Operability
+## K9. Operability (lite, D93: no Alertmanager, no webhook)
 | Test | How | Pass when |
 |---|---|---|
-| Alerts fire | each alert's fault | fires within its window; webhook receives it |
+| Alerts fire | each alert's fault | fires within its window (`ALERTS{alertstate="firing"}`) and resolves after the fix |
 | No false alarms | 30 min normal traffic | 0 alerts |
 | Runbooks | each alert | links to an existing runbook |
 | Service catalog | compare with the cluster | every Service and dependency listed, none stale |

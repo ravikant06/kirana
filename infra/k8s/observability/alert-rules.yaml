@@ -1,0 +1,143 @@
+# Alert rules (K9-lite, D93). A second values file for the prometheus release:
+#
+#   helm upgrade --install prometheus prometheus-community/prometheus --version 31.0.2 -n observability \
+#     -f infra/k8s/observability/prometheus-values.yaml -f infra/k8s/observability/alert-rules.yaml
+#
+# Prometheus evaluates these every 15 s. There is no Alertmanager and no notification (D93): the RCA
+# agent is started by a person (Slack, CLI, MCP), and reads what is firing as evidence:
+#
+#   infra/k8s/promq 'ALERTS{alertstate="firing"}'          or   GET /api/v1/alerts
+#
+# Each rule says what "broken" means in numbers, so neither a person nor the agent has to guess
+# what normal is. Every alert carries:
+#   labels.severity      page = users are hurt now; ticket = will hurt soon, or degraded
+#   labels.service       the name in docs/service-catalog.yaml (dependencies, owner, signals)
+#   annotations.runbook  docs/runbooks/<alert>.md: what it means, how to check, how to fix
+# Thresholds sit well above the K4 baseline (0 5xx, p95 < 100 ms, lag ≤ 1, outbox oldest < 1 s),
+# and `for:` makes a condition hold a while before it fires, so a blip is not an alert.
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: kirana-symptoms          # what users feel
+        rules:
+          # Two ways checkout fails: requests error (5xx), or they succeed while nobody can pay. The
+          # second is what a payment outage looks like: the saga (Stage 5) keeps the order and
+          # answers 201 "payment temporarily unavailable", so the 5xx rate stays 0 (K9 drill).
+          # Normally ~88% of the orders placed in 5 min are paid; under 50% = broken. (A 10 min
+          # window and 25% took ~10 min to fire in the drill: too late for "revenue stopped".)
+          - alert: CheckoutFailing
+            expr: |
+              (
+                sum(rate(http_server_requests_seconds_count{application="kirana-backend", uri=~"/orders|/orders/\\{id\\}/payment/verify", status=~"5.."}[5m]))
+                  / sum(rate(http_server_requests_seconds_count{application="kirana-backend", uri=~"/orders|/orders/\\{id\\}/payment/verify"}[5m])) > 0.05
+              )
+              or
+              (
+                (sum(rate(http_server_requests_seconds_count{application="kirana-backend", uri="/orders/{id}/payment/verify", status="200"}[5m])) or vector(0))
+                  / sum(rate(http_server_requests_seconds_count{application="kirana-backend", method="POST", uri="/orders", status="201"}[5m])) < 0.5
+                and sum(rate(http_server_requests_seconds_count{application="kirana-backend", method="POST", uri="/orders", status="201"}[5m])) > 0.02
+              )
+            for: 2m
+            labels: { severity: page, service: backend-web }
+            annotations:
+              summary: "Checkout failing: order/payment requests erroring, or orders placed but few paid (value {{ $value | humanize }})"
+              runbook: docs/runbooks/CheckoutFailing.md
+
+          - alert: BackendErrorRateHigh
+            expr: |
+              sum by (uri) (rate(http_server_requests_seconds_count{application="kirana-backend", status=~"5.."}[5m]))
+                / sum by (uri) (rate(http_server_requests_seconds_count{application="kirana-backend"}[5m])) > 0.05
+            for: 5m
+            labels: { severity: page, service: backend-web }
+            annotations:
+              summary: "{{ $labels.uri }}: {{ $value | humanizePercentage }} of requests answer 5xx"
+              runbook: docs/runbooks/BackendErrorRateHigh.md
+
+          - alert: BackendLatencyHigh
+            expr: |
+              histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_seconds_bucket{application="kirana-backend", uri!~"/actuator.*"}[5m]))) > 1
+              and sum by (uri) (rate(http_server_requests_seconds_count{application="kirana-backend"}[5m])) > 0.05
+            for: 5m
+            labels: { severity: page, service: backend-web }
+            annotations:
+              summary: "{{ $labels.uri }}: p95 {{ $value | humanizeDuration }} (over 1 s)"
+              runbook: docs/runbooks/BackendLatencyHigh.md
+
+      - name: kirana-async             # work that happens after the response
+        rules:
+          - alert: OutboxBacklogStuck
+            expr: max(kirana_outbox_oldest_waiting_seconds) > 60
+            for: 2m
+            labels: { severity: page, service: backend-worker }
+            annotations:
+              summary: "Oldest unsent outbox event is {{ $value | humanizeDuration }} old: events are not reaching Kafka"
+              runbook: docs/runbooks/OutboxBacklogStuck.md
+
+          - alert: KafkaConsumerLagHigh
+            expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 50
+            for: 5m
+            labels: { severity: ticket, service: kafka }
+            annotations:
+              summary: "{{ $labels.consumergroup }} is {{ $value }} records behind on {{ $labels.topic }}"
+              runbook: docs/runbooks/KafkaConsumerLagHigh.md
+
+          - alert: DeadLettersAppearing
+            expr: sum by (topic) (increase(kafka_topic_partition_current_offset{topic=~".*-dlt"}[15m])) > 0
+            labels: { severity: ticket, service: kafka }
+            annotations:
+              summary: "{{ $value }} record(s) parked on {{ $labels.topic }} in the last 15 min"
+              runbook: docs/runbooks/DeadLettersAppearing.md
+
+      - name: kirana-dependencies      # something we call is unhealthy
+        rules:
+          - alert: CircuitBreakerOpen
+            expr: max by (name) (resilience4j_circuitbreaker_state{state=~"open|forced_open"}) == 1
+            for: 2m
+            labels: { severity: ticket, service: backend-web }
+            annotations:
+              summary: "Circuit breaker {{ $labels.name }} is OPEN on at least one backend pod: calls to it fail fast"
+              runbook: docs/runbooks/CircuitBreakerOpen.md
+
+          - alert: DbPoolSaturated
+            expr: max by (pod) (hikaricp_connections_pending) > 0
+            for: 2m
+            labels: { severity: page, service: postgres }
+            annotations:
+              summary: "{{ $labels.pod }}: requests are queueing for a database connection"
+              runbook: docs/runbooks/DbPoolSaturated.md
+
+      - name: kirana-platform          # Kubernetes and the telemetry itself
+        rules:
+          - alert: PodCrashLooping
+            expr: sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace=~"kirana|external"}[15m])) > 2
+            labels: { severity: page, service: kubernetes }
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.pod }} restarted {{ $value | humanize }} times in 15 min"
+              runbook: docs/runbooks/PodCrashLooping.md
+
+          - alert: ContainerOOMKilled
+            expr: |
+              (sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace=~"kirana|external"}[15m])) > 0)
+              and on (namespace, pod, container) (max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) == 1)
+            labels: { severity: ticket, service: kubernetes }
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.pod }} was OOMKilled (memory limit reached)"
+              runbook: docs/runbooks/ContainerOOMKilled.md
+
+          - alert: DeploymentReplicasMissing
+            expr: |
+              sum by (namespace, deployment) (kube_deployment_spec_replicas{namespace=~"kirana|external"})
+                > sum by (namespace, deployment) (kube_deployment_status_replicas_available{namespace=~"kirana|external"})
+            for: 5m
+            labels: { severity: page, service: kubernetes }
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.deployment }}: fewer ready replicas than wanted for 5 min"
+              runbook: docs/runbooks/DeploymentReplicasMissing.md
+
+          - alert: ScrapeTargetDown
+            expr: up == 0
+            for: 3m
+            labels: { severity: ticket, service: prometheus }
+            annotations:
+              summary: "Prometheus can't scrape {{ $labels.job }} {{ $labels.instance }}: its metrics are missing"
+              runbook: docs/runbooks/ScrapeTargetDown.md

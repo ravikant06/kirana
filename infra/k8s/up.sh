@@ -66,7 +66,7 @@ helm upgrade --install grafana grafana-community/grafana --version 14.7.1 -n obs
 kubectl apply -f $O/grafana-route.yaml
 # K7: metrics. Prometheus (+ kube-state-metrics), Kafka lag from the brokers, the dashboard as code.
 helm upgrade --install prometheus prometheus-community/prometheus --version 31.0.2 -n observability \
-  -f $O/prometheus-values.yaml --wait --timeout 6m
+  -f $O/prometheus-values.yaml -f $O/alert-rules.yaml --wait --timeout 6m   # K9: alert rules
 helm upgrade --install kafka-exporter prometheus-community/prometheus-kafka-exporter --version 4.2.0 \
   -n observability -f $O/kafka-exporter-values.yaml --wait
 # K8: traces. Tempo stores them; alloy-traces is the collector apps and Envoy send spans to.

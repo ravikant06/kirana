@@ -259,4 +259,16 @@ Stages 10–11 (Docker and Kubernetes):
    collector must hold whole traces). At low volume: keep everything.
 85. **Exemplars join metrics to traces.** A histogram bucket keeps the trace id of one request that
    fell in it, so a spike on a latency graph opens an example trace instead of a guess.
+86. **Alert on symptoms users feel, with a `for:` window.** An alert rule is a condition that must
+   hold for a while (blips don't page). Page on what users feel (checkout failing, latency); ticket
+   on causes and early warnings (breaker open, lag). Thresholds come from a measured baseline.
+87. **Graceful degradation hides failures from error-rate alerts.** When the code handles a
+   dependency outage politely (order kept, 201 "pay later"), the 5xx rate stays 0 while revenue is
+   0. Alert on the business outcome too (placed vs paid), not only on errors.
+88. **Absence is invisible.** "Wanted 0, ready 0" looks healthy: scaling a single-replica worker to
+   0 fires no replica alert. Its *effect* (outbox backlog) is what catches it: alert on what the
+   component is for, not only on whether it runs.
+89. **Runbooks and a service catalog are the on-call's memory.** One page per alert (means, check,
+   fix) and one map of who depends on whom: the knowledge a senior brings, written down, for a
+   person or an agent to follow.
 

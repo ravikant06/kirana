@@ -312,3 +312,57 @@ bash infra/k8s/tests/k8.sh
    using metrics, traces and logs, and what each one can't tell you.
 2. Why put a collector between the apps and the trace store instead of exporting directly, and where
    would you do sampling at 10,000 requests a second (head vs tail), and what does each lose?
+
+## K9. Operability, lite: alert rules, runbooks, service catalog
+
+**Built (D93, Ravi: lite):** 12 Prometheus alert rules (`observability/alert-rules.yaml`, a second
+values file; no Alertmanager, no webhook: a person starts the RCA agent, which reads what is firing);
+one runbook per alert in `docs/runbooks/` (+ README with "start here"); `docs/service-catalog.yaml`
+(every Deployment, the compose infrastructure and Gemini: dependencies with "what happens when it is
+down", owner, Loki/Prometheus/Tempo selectors, alerts); `kirana-rca/docs/PROBLEM.md` updated (a
+person triggers; alert state is evidence); `tests/k9.sh` (7 checks). Run by Claude.
+
+### Use it
+
+```bash
+infra/k8s/promq 'ALERTS{alertstate="firing"}'      # what is firing (Grafana → Alerting shows the same rules)
+bash infra/k8s/tests/k9.sh
+```
+
+Each alert: `severity` (page / ticket), `service` (catalog name), `runbook` (path). Pages:
+CheckoutFailing, BackendErrorRateHigh, BackendLatencyHigh, OutboxBacklogStuck, DbPoolSaturated,
+PodCrashLooping, DeploymentReplicasMissing. Tickets: KafkaConsumerLagHigh, DeadLettersAppearing,
+CircuitBreakerOpen, ContainerOOMKilled, ScrapeTargetDown.
+
+### Results
+
+| Drill | Alerts (time after the fault) | After the fix |
+|---|---|---|
+| backend-worker → 0 and payment-mock `down` | CircuitBreakerOpen firing +2.5 min; OutboxBacklogStuck firing +3.5 min. **CheckoutFailing (5xx only): never** | both resolved within 60 s |
+| warehouse-mock → 0 | KafkaConsumerLagHigh pending +2.5 min (lag > 50), firing +7.5 min | resolved within 60 s |
+| payment-mock `down` (CheckoutFailing with "placed but not paid") | 10 min window, 25%: still pending at +7.7 min. 5 min window, 50%, `for: 2m`: CircuitBreakerOpen +2.5 min, **CheckoutFailing firing +4.5 min** | resolved +3 min (the window) |
+| backend-web `DB_PORT=5999` (new pod crash-loops) | PodCrashLooping firing +1 min (6 restarts in 7.5 min); ScrapeTargetDown +3.5 min (the crashing pod's metrics page); DeploymentReplicasMissing **not** firing: the 2 old pods kept serving (correct: users unaffected) | PodCrashLooping resolves when the 15 min window passes |
+| Normal traffic | 0 firing (k9.sh: 7/7 before the drills) | |
+
+Not drilled here (their faults are K10 incidents): BackendErrorRateHigh (bad deploy),
+DeadLettersAppearing (poison message), ContainerOOMKilled (K7 drill showed the metric), DbPoolSaturated,
+DeploymentReplicasMissing. BackendLatencyHigh went pending (not firing) during drill D's cleanup.
+
+### Found on the way
+
+- **A handled outage has no errors.** With payments down, `POST /orders` answers 201 "payment
+  temporarily unavailable" (Stage 5's graceful saga): 5xx rate 0, paid orders 0. CheckoutFailing
+  now also fires on "orders placed, under 50% paid". Alert on the business outcome, not only errors.
+- **The first fix was too slow**: a 10-minute ratio window plus `for: 3m` needed ~10 min to page.
+  Window length is detection delay; 5 min + 2 min fires in 4.5 min.
+- **"Worker at 0" fires no replica alert**: wanted 0, ready 0 looks healthy. OutboxBacklogStuck
+  catches it (the worker's job), in 3.5 min. The payment and refund jobs stop too, silently.
+- One crash-looping pod fires two alerts (PodCrashLooping + ScrapeTargetDown); one payment outage
+  fires two (CircuitBreakerOpen + CheckoutFailing). The catalog ties each pair to one cause.
+- `k9.sh`'s "no false alarms in 30 min" fails for 30 min after any drill, by design.
+
+### Interview questions
+
+1. Your payment provider is down, but your error-rate alert is silent. How is that possible, and
+   what would you alert on instead?
+2. How do you pick an alert's window and `for:` duration? What do you trade when you shorten them?

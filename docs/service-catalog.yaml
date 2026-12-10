@@ -1,0 +1,219 @@
+# Kirana service catalog (K9-lite, D93): every service, what it depends on, who owns it, how to
+# observe it, and its runbooks. One file, kept in git next to the runbooks.
+#
+# Who reads it: a person on call, and the RCA agent (Phase 2) to tell "we are broken" from "a
+# dependency is broken", and to know the blast radius: if X fails, who feels it.
+# Kept honest by infra/k8s/tests/k9.sh: every Deployment in the cluster must be listed here, and
+# every Deployment listed here must exist.
+#
+# Fields
+#   kind         deployment (in the kind cluster) | external-infra (docker-compose, D78) | saas
+#   deployment   namespace/name in Kubernetes (deployment kind only)
+#   depends_on   name → how it's used, and what happens when it's down (the fallback, if any)
+#   signals      where its evidence is: Loki labels, Prometheus selector, Tempo service.name
+#   alerts       alert rules (infra/k8s/observability/alert-rules.yaml) whose `service` is this one
+owners:
+  ravi: { contact: "Ravi (Slack @ravi)", role: "everything, for now" }
+
+services:
+  envoy-gateway:
+    kind: deployment
+    deployment: envoy-gateway-system/envoy-kirana-kirana-8b24ba11   # created by Envoy Gateway for Gateway "kirana"
+    owner: ravi
+    description: "Front door at http://localhost: /api → backend-web, /ai → ai-api, / → frontend, /grafana → Grafana."
+    depends_on:
+      backend-web: { how: "HTTP /api", when_down: "503 from Envoy (no ready pod)" }
+      ai-api: { how: "HTTP /ai, 300 s timeout", when_down: "503 on chat" }
+      frontend: { how: "HTTP /", when_down: "shop page doesn't load" }
+    signals:
+      logs: '{namespace="envoy-gateway-system"}'
+      metrics: 'envoy_cluster_upstream_rq_xx{envoy_cluster_name=~"httproute/kirana/.*"}'
+      traces: 'resource.service.name = "envoy-gateway"   (every request starts here)'
+
+  frontend:
+    kind: deployment
+    deployment: kirana/frontend
+    owner: ravi
+    description: "React shop, static files served by nginx. No calls of its own: the browser calls /api and /ai."
+    depends_on: {}
+    signals:
+      logs: '{namespace="kirana", app="frontend"}'
+
+  backend-web:
+    kind: deployment
+    deployment: kirana/backend-web
+    owner: ravi
+    description: "Spring Boot API (2 replicas): catalog, cart, checkout, payment verify/webhooks, auth (JWT). No background jobs, no Kafka listeners (D79)."
+    depends_on:
+      postgres: { how: "all data (JPA, Flyway)", when_down: "5xx on almost everything" }
+      redis: { how: "rate limiter, product cache, flash-sale gate", when_down: "fallback: rate limiter allows, cache bypassed (Postgres serves), flash-sale gate → Postgres. Slower, not down" }
+      payment-mock: { how: "create gateway order, fetch status (circuit breaker payment-mock)", when_down: "checkout answers 503 'Payment unavailable'; orders are kept" }
+      kafka: { how: "none directly: writes events to the outbox table; backend-worker sends them", when_down: "nothing user-visible; outbox backlog grows" }
+      minio: { how: "product image upload policy and read URLs (circuit breaker minio)", when_down: "image upload fails; pages show no images" }
+    signals:
+      logs: '{namespace="kirana", app="backend", component="web"}'
+      metrics: 'http_server_requests_seconds_*{application="kirana-backend"}, resilience4j_circuitbreaker_state, hikaricp_*'
+      traces: 'resource.service.name = "kirana-backend" && resource.k8s.deployment.name = "backend-web"'
+    alerts: [CheckoutFailing, BackendErrorRateHigh, BackendLatencyHigh, CircuitBreakerOpen]
+
+  backend-worker:
+    kind: deployment
+    deployment: kirana/backend-worker
+    owner: ravi
+    description: "Same image as backend-web, 1 replica, Recreate. Runs the 8 background jobs (outbox relay every 0.5 s, payment reconcile/expire/re-check, refund retry/poll, cleanups) and the 3 Kafka listeners (D79, D81)."
+    depends_on:
+      postgres: { how: "jobs and listeners read/write orders, outbox, refunds", when_down: "all async work stops" }
+      kafka: { how: "relay publishes orders.v1/payments.v1; listeners consume them", when_down: "outbox backlog grows; events wait, nothing lost" }
+      payment-mock: { how: "reconciler, refunds", when_down: "paid orders confirmed late (webhooks still work); refunds wait" }
+      warehouse-mock: { how: "fulfilment listener ships paid orders", when_down: "kirana-fulfilment lag grows; partition waits and retries" }
+    consumes:
+      - { topic: orders.v1, group: kirana-fulfilment, does: "OrderPaid → POST /v1/shipments on warehouse-mock" }
+      - { topic: orders.v1, group: kirana-refunds, does: "PaymentAfterClose → refund via payment gateway" }
+      - { topic: payments.v1, group: kirana-payments, does: "PaymentCaptured/Failed, RefundProcessed/Failed → order and refund state" }
+    produces: [orders.v1, payments.v1, "<topic>-dlt (records a listener gave up on)"]
+    signals:
+      logs: '{namespace="kirana", app="backend", component="worker"}'
+      metrics: 'kirana_outbox_waiting, kirana_outbox_oldest_waiting_seconds (from every backend pod), kafka_consumergroup_lag{consumergroup=~"kirana-(fulfilment|refunds|payments)"}'
+      traces: 'resource.k8s.deployment.name = "backend-worker"'
+    alerts: [OutboxBacklogStuck]
+
+  ai-api:
+    kind: deployment
+    deployment: kirana/ai-api
+    owner: ravi
+    description: "kirana-ai (Python, FastAPI): the shopping assistant's chat, streaming answers. Searches Qdrant, calls the backend's API with the user's narrowed token, calls Gemini."
+    depends_on:
+      gemini: { how: "LLM answers and query embeddings", when_down: "chat answers 503 'Assistant unavailable'" }
+      qdrant: { how: "product and knowledge-base search", when_down: "chat can't find products or policies" }
+      backend-web: { how: "product details, cart and order tools (/products/batch, ...)", when_down: "tool calls fail; the assistant says it can't check" }
+      postgres: { how: "schema ai: conversations, messages, usage", when_down: "chat fails" }
+    signals:
+      logs: '{namespace="kirana", app="kirana-ai", component="api"}'
+      traces: 'resource.service.name = "kirana-ai" (spans "llm gemini ...", "embed ...")'
+
+  ai-worker:
+    kind: deployment
+    deployment: kirana/ai-worker
+    owner: ravi
+    description: "kirana-ai ingest worker: knowledge-base documents → chunks → embeddings → Qdrant."
+    depends_on:
+      kafka: { how: "consumes kb.documents.v1 (group kirana-ai-ingest)", when_down: "new documents wait" }
+      gemini: { how: "embeddings", when_down: "documents fail; lag grows" }
+      qdrant: { how: "stores chunks", when_down: "documents fail" }
+      minio: { how: "reads uploaded documents", when_down: "documents fail" }
+      postgres: { how: "document status", when_down: "worker fails" }
+    signals:
+      logs: '{namespace="kirana", app="kirana-ai", component="worker"}'
+      metrics: 'kafka_consumergroup_lag{consumergroup="kirana-ai-ingest"}'
+
+  ai-catalog:
+    kind: deployment
+    deployment: kirana/ai-catalog
+    owner: ravi
+    description: "kirana-ai catalog consumer: product created/changed/deleted → re-embed → Qdrant, so the assistant searches current products."
+    depends_on:
+      kafka: { how: "consumes catalog.v1 (group kirana-ai-catalog)", when_down: "assistant searches a stale catalog" }
+      gemini: { how: "embeddings", when_down: "products not re-indexed; lag grows" }
+      qdrant: { how: "upserts product vectors", when_down: "products not re-indexed" }
+    signals:
+      logs: '{namespace="kirana", app="kirana-ai", component="catalog"}'
+      metrics: 'kafka_consumergroup_lag{consumergroup="kirana-ai-catalog"}'
+      traces: 'name = "consume catalog.v1"'
+
+  payment-mock:
+    kind: deployment
+    deployment: external/payment-mock
+    owner: ravi
+    description: "Stand-in for the payment gateway (Razorpay-style API, checkout page, signed webhooks). In-memory state: 1 replica. Fault modes: POST :8090/admin/mode {normal|slow|down|flaky|hang}."
+    depends_on:
+      backend-web: { how: "sends signed webhooks (POST /webhooks/payment/{provider})", when_down: "payments confirmed later by the reconciler" }
+    signals:
+      logs: '{namespace="external", app="payment-mock"}'
+      metrics: 'resilience4j_circuitbreaker_state{name="payment-mock"} (seen from the backend)'
+      traces: 'name =~ "HTTP .* payment-mock.*" (the backend side; the mock itself has no spans)'
+
+  warehouse-mock:
+    kind: deployment
+    deployment: external/warehouse-mock
+    owner: ravi
+    description: "Stand-in for the warehouse API: POST /v1/shipments with Idempotency-Key. In-memory state: 1 replica."
+    depends_on: {}
+    signals:
+      logs: '{namespace="external", app="warehouse-mock"}'
+      traces: 'name =~ "HTTP .* warehouse-mock.*"'
+
+  traffic:
+    kind: deployment
+    deployment: external/traffic
+    owner: ravi
+    description: "Synthetic shoppers (K4): browse, cart, buy at ~30 sessions/min, so there is always a normal baseline. Not a real user; safe to scale to 0."
+    depends_on:
+      backend-web: { how: "calls it directly (not through Envoy)", when_down: "its error count rises" }
+      payment-mock: { how: "pays on the checkout page", when_down: "orders stay unpaid" }
+
+  # --- infrastructure outside the cluster (docker-compose, managed-service stand-ins, D78) ---
+  postgres:
+    kind: external-infra
+    where: "docker-compose kirana-postgres-1; in the cluster: Service kirana/postgres (ExternalName)"
+    owner: ravi
+    description: "Postgres 17: all of the shop's data; schema ai for kirana-ai."
+    signals:
+      metrics: 'hikaricp_connections_active / _pending (from the backend pods)'
+      logs: "docker logs kirana-postgres-1 (not in Loki)"
+    alerts: [DbPoolSaturated]
+
+  redis:
+    kind: external-infra
+    where: "docker-compose kirana-redis-1, port 6380; Service kirana/redis (ExternalName)"
+    owner: ravi
+    description: "Redis 8: rate-limit buckets, product cache, flash-sale counters. Every use has a fallback (Stage 5): down = slower, not broken."
+    signals:
+      metrics: 'resilience4j_circuitbreaker_state{name="redis"}, kirana_cache_requests_total{result="bypass"}'
+      traces: 'spans get / set / evalsha (a timed-out command leaves no span: look for gaps)'
+
+  kafka:
+    kind: external-infra
+    where: "docker-compose kirana-kafka-1; pods use kafka:9095; Kafka UI http://localhost:8085"
+    owner: ravi
+    description: "Kafka 4 (KRaft), 1 broker. Topics orders.v1, payments.v1, catalog.v1, kb.documents.v1, each with -dlt."
+    signals:
+      metrics: 'kafka_consumergroup_lag, kafka_topic_partition_current_offset (kafka-exporter)'
+    alerts: [KafkaConsumerLagHigh, DeadLettersAppearing]
+
+  minio:
+    kind: external-infra
+    where: "docker-compose kirana-minio-1; Service kirana/minio (ExternalName)"
+    owner: ravi
+    description: "Object storage (S3 API): product images, knowledge-base uploads."
+
+  qdrant:
+    kind: external-infra
+    where: "docker-compose kirana-qdrant-1, port 6335; Service kirana/qdrant (ExternalName)"
+    owner: ravi
+    description: "Vector database: product and knowledge-base embeddings for the assistant."
+
+  gemini:
+    kind: saas
+    where: "https://generativelanguage.googleapis.com (Google)"
+    owner: google
+    description: "LLM and embedding API used by kirana-ai. Can be slow or answer 503 'high demand' on its own."
+    signals:
+      traces: 'name =~ "llm gemini.*|embed .*" (duration, status, gen_ai.usage.*)'
+
+  # --- the platform itself ---
+  kubernetes:
+    kind: platform
+    where: "kind cluster 'kirana', 3 nodes"
+    owner: ravi
+    description: "Scheduling, restarts, rollouts. Evidence: Kubernetes events (Loki job kubernetes-events) and kube-state-metrics."
+    signals:
+      logs: '{job="kubernetes-events"}'
+      metrics: 'kube_pod_container_status_restarts_total, kube_pod_container_status_last_terminated_reason, kube_deployment_status_replicas_available'
+    alerts: [PodCrashLooping, ContainerOOMKilled, DeploymentReplicasMissing]
+
+  prometheus:
+    kind: platform
+    where: "observability/prometheus-server"
+    owner: ravi
+    description: "Metrics store and alert rule evaluation. Also Loki (logs), Tempo (traces), Grafana, Alloy (collectors) in namespace observability."
+    alerts: [ScrapeTargetDown]

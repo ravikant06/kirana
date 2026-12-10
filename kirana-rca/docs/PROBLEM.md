@@ -11,9 +11,11 @@ evidence**, not fixing: which service is failing, what changed (deploy, config, 
 logs from several places, Kubernetes events, recent commits and CI runs, the runbook, whether it
 happened before. It is slow, depends on who is on call, and the knowledge leaves with people.
 
-**Goal:** given an alert or a question in Slack, the agent investigates the way a senior on-call
-engineer would and returns a root-cause report **with evidence for every claim**, in minutes, and
-**never changes anything without human approval**.
+**Goal:** given a question from a person (Slack, CLI, or Claude Code over MCP), for example
+"checkout is failing, why?", the agent investigates the way a senior on-call engineer would and
+returns a root-cause report **with evidence for every claim**, in minutes, and **never changes
+anything without human approval**. A person starts every investigation; the alerts that are
+firing are the agent's first piece of evidence, not its trigger (D93).
 
 **Non-goals:** auto-remediation; replacing monitoring; a chatbot over logs.
 
@@ -21,12 +23,13 @@ engineer would and returns a root-cause report **with evidence for every claim**
 
 | # | Capability | What it does |
 |---|---|---|
-| 1 | Triggers | Slack mention, alert webhook, CLI, MCP (Claude Code). One core, several transports. |
+| 1 | Triggers | a person asks: Slack mention, CLI, MCP (Claude Code). One core, several transports. No alert webhook (D93); it would be one more transport. |
+| 1b | Alert state as evidence | first step of triage: what is firing now and since when (Prometheus `ALERTS`, K9 rules). Each alert carries its severity, its service in the catalog and its runbook. The rules define "broken" in numbers, so the agent doesn't guess what normal is |
 | 2 | Hypothesis-driven investigation | triage → hypotheses → test each with tools → rank. Not "all logs into the LLM". |
 | 3 | Change correlation | what changed before the alert: rollout history, image SHA → commit → diff, ConfigMap changes, CI runs |
-| 4 | Dependency awareness | service catalog (backend → Postgres, Kafka, Redis, gateway, warehouse): "we are broken" vs "a dependency is broken", blast radius |
+| 4 | Dependency awareness | service catalog (`docs/service-catalog.yaml`, K9): each service's dependencies, what happens when each is down, and where its logs, metrics and traces are. "We are broken" vs "a dependency is broken", blast radius |
 | 5 | Evidence-grounded output | every claim cites a log line, event, metric, commit or doc chunk; confidence per hypothesis; "unknown" is allowed |
-| 6 | RAG knowledge base | runbooks, release notes, architecture docs, past postmortems; hybrid search (dense + BM25) |
+| 6 | RAG knowledge base | runbooks (`docs/runbooks/`, one per alert, K9), release notes, architecture docs, past postmortems; hybrid search (dense + BM25). A firing alert's runbook is fetched by name, not searched |
 | 7 | Human-in-the-loop actions | proposes `rollout undo`, scale, dead-letter redrive; acts only after approval (LangGraph interrupt, Slack button) |
 | 8 | Learning loop | an approved RCA becomes a postmortem and goes back into the knowledge base |
 | 9 | Evaluation harness | inject a known fault → run the agent → grade against ground truth; accuracy, time, cost, tool calls per run |
@@ -36,7 +39,7 @@ engineer would and returns a root-cause report **with evidence for every claim**
 ## 3. Architecture
 
 ```
-            Slack / CLI / alert webhook / Claude Code (MCP)
+            Slack / CLI / Claude Code (MCP)   (a person asks)
                                │
                 ┌──────────────▼──────────────┐
                 │ RCA agent (LangGraph)       │   central brain; prod: Cloud Run
@@ -48,7 +51,7 @@ engineer would and returns a root-cause report **with evidence for every claim**
                 │ Tools MCP server            │   next to the data: one per cluster,
                 │ read-only ServiceAccount    │   inside it
                 └──┬────────┬────────┬──────┬─┘
-                 Loki  Prometheus  K8s API  GitHub (code, commits, CI)
+        Loki  Prometheus (+ alerts)  Tempo  K8s API  GitHub (code, commits, CI)
 ```
 
 Tools live where the data is, with least privilege; the brain can run anywhere. In production:
@@ -63,7 +66,8 @@ move to Cloud Run unchanged.
 | Alloy + Loki | Loki / Cloud Logging / Datadog |
 | Prometheus | Managed Prometheus |
 | Tempo | Cloud Trace / Tempo |
-| Grafana alerts → webhook | Alertmanager / PagerDuty |
+| Prometheus alert rules, state read by the agent | the same rules (Managed Prometheus / Alertmanager); a PagerDuty incident would be one more trigger |
+| service catalog YAML in git | Backstage / OpsLevel catalog |
 | read-only ServiceAccount | the same, or Workload Identity |
 | GitHub + Actions | the same |
 | Slack app (Socket Mode) | Slack app (HTTP events) |
@@ -92,7 +96,7 @@ An internal tool is not judged on requests per second. Its hard dimensions, and 
 | Dimension | Shown by |
 |---|---|
 | Log volume per investigation | filtering pushed down to Loki/Prometheus; tokens per investigation reported |
-| Alert storms | many alerts → one deduplicated investigation |
+| Many alerts at once | one cause fires several alerts (payment down: CircuitBreakerOpen + CheckoutFailing); the catalog groups them under the shared dependency instead of one hypothesis each |
 | Cost and latency | budgets, caching, parallel tool calls; cost and time per RCA reported |
 | Accuracy | eval harness over the incident lab |
 | Many clusters | one tools server per cluster, one central agent (designed for N, run on 1) |
