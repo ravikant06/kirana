@@ -593,6 +593,21 @@ the Service and Gateway expose only 8080, so `/api/actuator/*` is no longer publ
 rollout. Rejected: kube-prometheus-stack (D84), a lag gauge in the backend, community dashboards.
 Cost: breakers are per pod (the dashboard sums them); no kirana-ai metrics yet; no node metrics.
 
+**D92. Tracing: OpenTelemetry → Alloy collector → Tempo; Envoy starts the trace; SQL spans from a library.** (Ravi, K8)
+Tempo single binary (grafana-community chart), local files on a 5 Gi PV, 7 days, like Loki. Apps and
+Envoy send OTLP to `alloy-traces` (Ravi: via a collector, not straight to Tempo): apps know only the
+collector; it adds pod/deployment/node, batches, buffers through a Tempo restart, and is where tail
+sampling would go. Envoy Gateway traces every request (Ravi: yes), so time at the front door and
+Envoy's own 503s are in traces. SQL spans from `datasource-micrometer` 2.2.1 (Ravi: the library, not
+the OpenTelemetry Java agent, which would replace the K5 Micrometer setup): connection and query
+spans, no parameter values. Outgoing `HttpClient` calls wrapped with Micrometer (`TracedHttpClients`):
+span named by host, `traceparent` sent. kirana-ai: OTLP exporter, one span per LLM and embedding call
+(`gen_ai.*`). Sampling stays 100%. Not traced: the relay's idle poll and SQL outside any work
+(`TracingConfig`). Grafana links logs ↔ traces (trace_id) and metrics → traces (Prometheus exemplars).
+Rejected: export straight to Tempo, the Java agent, Tempo's metrics generator (service graph) for now.
+Cost: two more pods; every request's spans stored (fine at this volume, not at scale: head or tail
+sampling then); the payment and warehouse mocks aren't instrumented, so traces end at their door.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

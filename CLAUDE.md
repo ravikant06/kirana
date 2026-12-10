@@ -92,10 +92,12 @@ runbooks, service catalog), and **ground truth** (an incident lab). Do not build
 Phase 1; its problem definition is `kirana-rca/docs/PROBLEM.md` and its plan comes after K10.
 Ravi wants to move quickly: when he asks, run the experiments yourself and report the results.
 
-Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1–K3 (`docs/stage-10.md`), K4–K7 (`docs/stage-14.md`).
+Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1–K3 (`docs/stage-10.md`), K4–K8 (`docs/stage-14.md`).
 Whole cluster from nothing: `infra/k8s/up.sh [--reset]`; shop at http://localhost.
 Grafana: http://localhost/grafana (admin / kirana-grafana), dashboard "Kirana overview"; Loki
-`http://loki.observability:3100`; Prometheus `http://prometheus-server.observability` (`infra/k8s/promq '<PromQL>'`).
+`http://loki.observability:3100`; Prometheus `http://prometheus-server.observability` (`infra/k8s/promq '<PromQL>'`); Tempo
+`http://tempo.observability:3200` (Grafana → Explore → Tempo, TraceQL); spans go to
+`alloy-traces.observability:4317/4318` (OTLP).
 Backend deploys: CI pushes `ghcr.io/ravikant06/kirana-backend:<sha>`; `infra/k8s/deploy.sh [<sha>|undo]`.
 Parked (D83): Stages 8, 9, 12, 13, and B9 (HPA), B10 (Kustomize).
 
@@ -130,7 +132,7 @@ only when its tests in `docs/phase-1-tests.md` pass:
 - **K7** ✅ Metrics: `/actuator/prometheus`, Prometheus, kube-state-metrics; custom gauges (outbox
   backlog, dead letters, circuit breaker state, Kafka consumer lag); Grafana dashboards (latency,
   throughput, errors, Kafka lag, DB pool, JVM, CPU/memory, cache hit ratio).
-- **K8** Tracing: OpenTelemetry → Tempo; HTTP, JDBC, Kafka spans; log ↔ trace links.
+- **K8** ✅ Tracing: OpenTelemetry → Tempo; HTTP, JDBC, Kafka spans; log ↔ trace links.
 - **K9** Operability: alert rules + SLOs (checkout success, latency), runbooks in
   `docs/runbooks/`, a service catalog (services, dependencies, owners, runbook links), alerts to a
   webhook.

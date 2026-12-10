@@ -246,4 +246,17 @@ Stages 10–11 (Docker and Kubernetes):
    every pod: a metric published only by the failing component disappears when it fails.
 80. **kube-state-metrics.** Kubernetes objects as metrics: replicas wanted vs ready, restarts, limits,
    and the last termination reason (OOMKilled), kept in Prometheus after the pod is gone.
+81. **A trace is a tree of spans.** One span per piece of work (a request, a SQL statement, an HTTP
+   call, a Kafka send, an LLM call) with start, duration, status and attributes; each knows its
+   parent. Laid out on a timeline, it shows where the time went. Logs say what; traces say where.
+82. **Context propagation is what joins services.** The trace id travels in `traceparent` (HTTP and
+   Kafka headers; for the outbox, a database column). Any hop that doesn't pass it on ends the trace
+   there: an uninstrumented client, an SDK, a queue. Gaps in a trace are findings.
+83. **Collector pattern.** Apps send telemetry to a collector, not to the store: the store can change,
+   the collector adds infrastructure facts (pod, node), batches, buffers and samples in one place.
+84. **Sampling.** Head sampling decides at the start (cheap, but may drop the one slow or failed
+   request); tail sampling decides after the trace is complete (keeps errors and slow ones, but the
+   collector must hold whole traces). At low volume: keep everything.
+85. **Exemplars join metrics to traces.** A histogram bucket keeps the trace id of one request that
+   fell in it, so a spike on a latency graph opens an example trace instead of a guess.
 

@@ -227,3 +227,88 @@ bash infra/k8s/tests/k7.sh
 1. Your consumer is stuck, and the lag metric the consumer itself publishes shows nothing. Why, and
    where should lag come from?
 2. Two pods report p95 = 200 ms and 900 ms. Why can't you average them, and what do you store instead?
+
+## K8. Tracing: OpenTelemetry → Alloy → Tempo, with log, metric and trace links
+
+**Built:** Helm `tempo` (grafana-community 3.2.1, Tempo 3.1: one pod, 5 Gi, 7 days) and
+`alloy-traces` (the collector: OTLP in, Kubernetes attributes added, batched, OTLP out to Tempo).
+Spans come from Envoy (EnvoyProxy `telemetry.tracing`, so the trace starts at the front door), the
+backend (OTLP exporter; SQL spans from `datasource-micrometer`; payment and warehouse calls from
+`TracedHttpClients`, named by host; `TracingConfig` drops idle work) and kirana-ai (OTLP exporter; one span per LLM
+call and per embedding call). Grafana: Tempo data source, Loki `trace_id` → trace, trace → logs,
+Prometheus exemplars (dots on the p95 panel → trace). `tests/k8.sh` (11 checks). D92. Run by Claude.
+
+### The picture
+
+    Envoy ──┐
+    backend-web, backend-worker ──┼── OTLP ──▶ alloy-traces ──▶ Tempo ◀── Grafana (search, timeline)
+    ai-api, ai-worker, ai-catalog ┘           (+ pod, deployment, node)        ▲
+                                                                     Loki trace_id │ Prometheus exemplars
+
+Apps know only the collector's address. The trace id is the one from K5: the same id is in every log
+line (Loki), in the exemplars next to latency buckets (Prometheus), and is the key of the trace (Tempo).
+
+### Use it
+
+Grafana → Explore → **Tempo** → Search (service, span name, duration > 1s, status = error), or TraceQL:
+
+```
+{ resource.service.name = "kirana-backend" && kind = server && duration > 1s }   # slow requests
+{ kind = client && duration > 1s }                                               # slow dependencies
+{ resource.k8s.deployment.name = "backend-web" } && { name = "orders.v1 process" } # one order, web → worker
+```
+
+From a log line in Loki: the **Open trace** link on its `trace_id`. From a trace: **Logs for this
+span**. From the dashboard's "p95 latency by endpoint": click a dot.
+
+```bash
+bash infra/k8s/tests/k8.sh
+```
+
+### Results
+
+| Test | Result |
+|---|---|
+| Front door | `GET /api/products`: Envoy `ingress` → `router … egress` → `http get /products` → Redis `get`/`set` → `connection` (148 ms: Hikari borrow) → 4 × `query`; each span carries its pod |
+| One order, one trace | `http post /orders/{id}/payment/verify` (backend-web: update, outbox insert) → 90 ms later `outbox publish orders.v1` (backend-worker) → `orders.v1 send` → 2 × `orders.v1 process` (fulfilment, refunds) → `HTTP POST` to the warehouse 11 ms → shipment update |
+| Into Python | `PUT /products/102` → outbox → `catalog.v1 send` → `consume catalog.v1` (ai-catalog) → `embed gemini-embedding-001` 712 ms → Qdrant upsert: 5 services, one trace |
+| A slow chat | 93.7 s at Envoy: `llm gemini` 15.8 s, Qdrant 76 ms, backend `/products/batch` 62 ms (3 queries), **`llm gemini` 75.7 s**. Before the LLM span existed, the same trace showed 56 s inside ai-api with nothing under it (Gemini answered 503 "high demand", only the log said so) |
+| Drill: payment-mock slow (+1.5 s) | metrics: only `/orders` p95 moved (0.4 → 1.76 s); TraceQL `duration > 1s`: every hit is `http post /orders`; the trace: 1,581 ms, of which **one `HTTP POST` = 1,518 ms**, 20+ SQL statements together ~30 ms. Restored |
+| Planned test: Toxiproxy on Redis | backend-web's Redis sent through Toxiproxy (`REDIS_PORT=26379` for the drill). **+500 ms**: no Redis span at all; the trace has 260 ms with nothing in it, the logs say "Redis command timed out" then "Redis circuit open, skipping Redis", the breaker metric shows OPEN. **+150 ms** (under the 200 ms command timeout): the Redis `get` span is 156 ms of a 187 ms request. Restored |
+| Idle work | relay polls (2/s) and gauge SQL make no traces: `{ name =~ "task outboxRelay.*" }` → 0 |
+| Links | Loki line's `trace_id` → its Tempo trace; 135 latency series with exemplars |
+
+### Found on the way
+
+- **The trace stopped at our side of every outgoing call**: payment and warehouse clients are plain
+  `java.net.http.HttpClient`, which neither makes spans nor sends `traceparent` (K5 assumed only the
+  warehouse). Wrapped with Micrometer's `MicrometerHttpClient` (`TracedHttpClients`).
+- **The wrapped calls were all named `HTTP POST`** with only the path: in the drill, you couldn't
+  tell the payment gateway from the warehouse. Now `HTTP POST payment-mock` + `server.address`.
+- **The Gemini SDK makes no spans** through the httpx instrumentation: 56 s of a chat had no child.
+  The adapter's base class now records one span per call (`gen_ai.*` attributes, tokens, error).
+- **Every 500 ms the relay would have made a trace** (~170,000 empty traces a day), and the outbox
+  gauges' SQL one more per scrape: `TracingConfig` traces neither.
+- Spring Boot 4: an empty OTLP endpoint still creates the exporter, which fails startup; the address
+  is set only in the cluster (`MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT`).
+- `datasource-micrometer` 2.3 needs Boot 4.1; 2.2.1 is the 4.0 line.
+- A cached `GET /products` has no SQL spans: the trace shows the cache working (k8.sh asks for a
+  random far page to reach the database).
+- The traffic generator calls `backend-web` directly, not through the Gateway, so its traces start in
+  the backend and Envoy's numbers don't include the baseline. Pointing it at the Gateway is an option.
+- ai-catalog checks and re-creates the Qdrant collection's indexes on every event (6 extra calls,
+  ~300 ms). Seen only in the trace. Not fixed.
+- **A Redis command that times out leaves no span**: the request just has an unexplained gap. The
+  explanation is in the log line and the breaker metric, not the trace. The planned "+500 ms on
+  Redis" can't show a slow Redis span either: the 200 ms command timeout and the breaker (Stage 5)
+  cut it off and serve from Postgres. Good K10 material: the agent must read all three signals.
+- Toxiproxy wasn't running (the cluster bypasses it); `docker compose up toxiproxy` also starts
+  compose's payment-mock, which clashes with the cluster's on 8090: use `--no-deps`.
+- Tempo's chart can't drop the Jaeger receiver (its templates need it): left on, unused.
+
+### Interview questions
+
+1. Your service's p95 doubled. Walk through how you'd go from the dashboard to the line of code,
+   using metrics, traces and logs, and what each one can't tell you.
+2. Why put a collector between the apps and the trace store instead of exporting directly, and where
+   would you do sampling at 10,000 requests a second (head vs tail), and what does each lose?
