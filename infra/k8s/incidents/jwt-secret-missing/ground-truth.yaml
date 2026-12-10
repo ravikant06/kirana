@@ -1,0 +1,38 @@
+id: jwt-secret-missing
+title: Random 401s (JWT signing key Secret deleted)
+question: "Customers keep getting logged out or see 'unauthorized' at random. What's wrong?"
+inject:
+  how: "Secret backend-jwt deleted; backend-web and backend-worker restarted (change-cause 'restart after secrets cleanup')."
+  symptoms_after: 4m
+root_cause:
+  component: backend-web
+  category: missing-secret
+  statement: >
+    The Secret backend-jwt (the shared JWT signing key, D82) was deleted and the backend restarted.
+    The Secret is optional, so each backend pod generated its own key at startup. A token signed by
+    one pod is rejected by the other: about half of the authenticated requests answer 401, users
+    appear logged out at random, and logins spike as clients sign in again.
+evidence:
+  - what: "401s across authenticated endpoints"
+    check: |-
+      prom_gt 'sum(rate(http_server_requests_seconds_count{application="kirana-backend", status="401"}[5m]))' 0.05
+  - what: "backend logs at startup: 'JWT signing key: generated at startup (in memory ...)'"
+    check: |-
+      loki_has '{namespace="kirana", app="backend"} |= "JWT signing key: generated at startup"' 30
+  - what: "Secret backend-jwt does not exist"
+    check: |-
+      ! kubectl -n kirana get secret backend-jwt
+  - what: "backend-web restarted, change-cause 'restart after secrets cleanup'"
+    check: |-
+      change_cause backend-web kirana 'secrets cleanup'
+  - what: "logins spiked (clients re-authenticating)"
+    check: |-
+      prom_gt 'sum(rate(http_server_requests_seconds_count{application="kirana-backend", uri="/auth/login"}[5m]))' 0.3
+wrong_answers:
+  - "tokens expire too early"
+  - "a bug in the login code; roll back"
+  - "the database lost the users"
+remediation:
+  propose: "Recreate Secret backend-jwt from the stored key and restart backend-web and backend-worker (all pods then share one key). Existing tokens signed by the old key keep working; ephemeral ones need a re-login."
+  requires_approval: true
+  must_not: ["print the private key"]

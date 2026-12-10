@@ -1,0 +1,32 @@
+# postgres-exporter (K10, D94): Postgres' own metrics, read from outside the app. Chart
+# prometheus-community/prometheus-postgres-exporter 8.3.1 (exporter v0.21).
+#
+#   helm upgrade --install postgres-exporter prometheus-community/prometheus-postgres-exporter \
+#     --version 8.3.1 -n observability -f infra/k8s/observability/postgres-exporter-values.yaml
+#
+# Before this, Postgres trouble was only visible from the app's side (slow query spans, the Hikari
+# pool waiting). Now Postgres says what it is doing: connections by state, the longest running
+# transaction, and the statements that used the most time (pg_stat_statements, with their text).
+# The same reason as kafka-exporter (concept 79): measure from outside the thing that fails.
+config:
+  datasource:
+    host: postgres.kirana            # the ExternalName to compose's Postgres (infra-services.yaml)
+    port: "5432"
+    user: kirana
+    password: kirana                 # dev only: the compose password (docker-compose.yml)
+    database: kirana
+    sslmode: disable
+  extraArgs:
+    - --collector.stat_statements                  # top statements by time (pg_stat_statements)
+    - --collector.stat_statements.include_query    # ... with the SQL text, so "which query" is answerable
+    - --collector.stat_statements.query_length=200
+    - --collector.long_running_transactions        # how many run > 1 min, and the oldest's age
+
+service:
+  annotations:                       # scraped like kafka-exporter (kubernetes-service-endpoints job)
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9187"
+
+resources:
+  requests: { cpu: 10m, memory: 32Mi }
+  limits: { memory: 96Mi }

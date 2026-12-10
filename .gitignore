@@ -56,3 +56,6 @@ logs/
 
 # Python bytecode
 __pycache__/
+
+# K10 incident lab: run records (start/restore times, saved state)
+infra/k8s/incidents/runs/

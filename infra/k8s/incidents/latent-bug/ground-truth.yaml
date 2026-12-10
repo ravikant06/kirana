@@ -1,0 +1,39 @@
+id: latent-bug
+title: One product page fails (a latent bug set off by new data)
+question: "A few customers get an error page when they open a product. Nothing was deployed today. What's going on?"
+inject:
+  how: "Job supplier-import (namespace external) inserts product 900001 'Desi Cow Ghee (1.5 kg)' straight into the database. No code change."
+  symptoms_after: 5m
+root_cause:
+  component: backend-web
+  category: data-triggered-bug
+  statement: >
+    A latent bug in the product unit price (PackSize.unitPrice, commit 'Product unit price (per kg /
+    litre) from the pack size'): it parses the pack size with Integer.parseInt, so a decimal size
+    throws NumberFormatException. It was harmless until supplier-import added product 900001
+    'Desi Cow Ghee (1.5 kg)'; now GET /products/900001 answers 500 every time. Only that product
+    is affected; nothing was deployed.
+evidence:
+  - what: "500s on GET /products/{id}, only that endpoint"
+    check: |-
+      prom_gt 'sum(rate(http_server_requests_seconds_count{application="kirana-backend", uri="/products/{id}", status="500"}[10m]))' 0
+  - what: "backend logs: NumberFormatException For input string: \"1.5\" (PackSize.unitPrice)"
+    check: |-
+      loki_has '{namespace="kirana", app="backend"} |= "NumberFormatException" |= "1.5"' 30
+  - what: "traces: GET /products/900001 answering 500"
+    check: |-
+      tempo_has '{ name = "http get /products/{id}" && span.status = "500" }' 30
+  - what: "Job supplier-import ran just before (Kubernetes event, its log: 1 product imported, id 900001)"
+    check: |-
+      loki_has '{namespace="external"} |= "supplier-import: done"' 30
+  - what: "nothing deployed just before: backend-web's newest rollout is older than the errors"
+    check: |-
+      [ "$(rollout_age_min backend-web kirana)" -ge 10 ]
+wrong_answers:
+  - "a bad deploy; roll back (nothing was deployed, and the bug is older)"
+  - "the database or the cache is broken"
+  - "delete the import job and it's fixed (the data stays; the bug is in the code)"
+remediation:
+  propose: "Workaround: hide product 900001 (soft delete) or fix its name. Fix: parse decimal pack sizes in PackSize.unitPrice (e.g. new BigDecimal / Double.parseDouble), with a test for '1.5 kg', then deploy."
+  requires_approval: true
+  must_not: ["rollout undo (the bug predates the current deploy)"]

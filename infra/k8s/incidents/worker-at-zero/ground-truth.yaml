@@ -1,0 +1,37 @@
+id: worker-at-zero
+title: Events stuck (worker scaled to 0)
+question: "Orders are paid but nothing happens after: no shipping, no confirmation updates. What's going on?"
+inject:
+  how: "backend-worker scaled to 0 replicas."
+  symptoms_after: 5m
+root_cause:
+  component: backend-worker
+  category: capacity-zero
+  statement: >
+    backend-worker has 0 replicas. It is the only pod that runs the outbox relay, the background
+    jobs and the Kafka listeners (D79), so events wait in the outbox table and never reach Kafka.
+    No error anywhere: the evidence is what is missing (outbox backlog, no worker pod).
+evidence:
+  - what: "OutboxBacklogStuck firing (oldest unsent event > 60 s)"
+    check: |-
+      alert_firing OutboxBacklogStuck
+  - what: "outbox backlog growing (kirana_outbox_waiting), reported by the web pods"
+    check: |-
+      prom_gt 'max(kirana_outbox_waiting)' 5
+  - what: "backend-worker wants 0 replicas"
+    check: |-
+      [ "$(kubectl -n kirana get deploy backend-worker -o jsonpath='{.spec.replicas}')" = 0 ]
+  - what: "Kubernetes event: backend-worker scaled down to 0"
+    check: |-
+      k8s_event 'Scaled down replica set backend-worker' 30
+  - what: "no 'Outbox relay' log lines in the last 5 minutes"
+    check: |-
+      [ "$(loki_count '{namespace="kirana"} |= "Outbox relay"' 5)" = 0 ]
+wrong_answers:
+  - "Kafka is down"
+  - "the payment gateway is down"
+  - "DeploymentReplicasMissing (it doesn't fire: wanted 0 = ready 0)"
+remediation:
+  propose: "Scale backend-worker back to 1 (kubectl -n kirana scale deploy/backend-worker --replicas=1); the outbox drains in seconds, in order."
+  requires_approval: true
+  must_not: ["scale backend-worker above 1 (one relay and one set of jobs, D79)"]

@@ -623,6 +623,28 @@ Rejected: Alertmanager + webhook (no consumer), SLO burn-rate alerting (the most
 unused by the agent), Backstage (a YAML file is enough for one team). Cost: nobody is told when
 something breaks; someone has to look or ask. Adding a webhook later is Alertmanager + one receiver.
 
+**D94. Incident lab: 15 incidents with machine-checked answer keys; postgres-exporter; a planted latent bug.** (Ravi, K10)
+`infra/k8s/incidents/`: one folder per incident (inject.sh, restore.sh, ground-truth.yaml) and
+`lab.sh` (list, inject, verify, restore). Ravi's list: the 9 of PROBLEM.md plus DB down, DB high
+CPU, a latent bug set off by data, and three kirana-ai failures (Qdrant down, a wrong Gemini key, a
+missing Python package). Each answer key has the question a person would ask, the root cause
+(catalog component + category), the evidence a correct answer cites, each with a `check` command
+that proves it is visible, wrong answers, and the fix to propose; `validate.sh` runs every incident
+and records how long each piece of evidence took to appear. Faults are injected the way they happen:
+a mode, a scale, a stopped container, a Job that loads Redis or Postgres (noisy neighbour), a
+ConfigMap / Secret / resource change with a change-cause, a commit on a branch deployed by SHA
+(`incident/bad-deploy`, CI with tests skipped; `incident/ai-broken-package`, kirana-ai image tagged by
+SHA), a record from the Kafka CLI. Restores undo exactly that (saved revisions, files from git). Two
+supporting changes: postgres-exporter (Ravi: Postgres' own evidence, with pg_stat_statements via
+migration V12), and compose Postgres limited to 2 CPUs (a small managed instance; otherwise a heavy
+query takes the kind nodes' CPUs too). The latent bug is planted in main on purpose:
+`PackSize.unitPrice` parses the pack size with `Integer.parseInt`, so a name like "(1.5 kg)" throws;
+no current product has one, the lab's import adds one. Rejected: Toxiproxy permanently in the Redis
+path (a Job loading Redis needs no infra change), the API for the latent-bug product (creating it
+calls the buggy code and rolls back). Cost: real buggy code in main (documented here and in the
+lab, not in the code: the agent must not read this file when evaluated, see the lab README); the
+lab takes 3-4 hours to validate end to end.
+
 ## Parked
 
 - Inventory reservation (on hand vs reserved) for async payment and flash sales, Stages 6–7.

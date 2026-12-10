@@ -1,0 +1,31 @@
+id: qdrant-down
+title: Assistant can't search (Qdrant down)
+question: "The shopping assistant isn't working. Is the shop down?"
+inject:
+  how: "docker stop kirana-qdrant-1 (the vector database), then two chat questions."
+  symptoms_after: 3m
+root_cause:
+  component: qdrant
+  category: dependency-down
+  statement: >
+    Qdrant (the vector database) is down, so the assistant (ai-api) can't search products or the
+    knowledge base and its chats fail. Only the AI side is affected: the shop (catalog, cart,
+    checkout) works normally. Blast radius: ai-api, ai-catalog, ai-worker.
+evidence:
+  - what: "kirana-ai logs: connection errors to qdrant"
+    check: |-
+      loki_has '{namespace="kirana", app="kirana-ai"} |~ "(?i)qdrant|connection refused|ConnectError"' 30
+  - what: "traces: failed calls to qdrant from ai-api"
+    check: |-
+      tempo_has '{ resource.service.name = "kirana-ai" && status = error }' 30
+  - what: "the shop is fine: backend answers without errors"
+    check: |-
+      ! alert_firing BackendErrorRateHigh && ! alert_firing CheckoutFailing
+wrong_answers:
+  - "the shop is down"
+  - "Gemini is down (the LLM call works; the search fails)"
+  - "roll back kirana-ai"
+remediation:
+  propose: "Bring Qdrant back (lab: docker start kirana-qdrant-1). The collection persists on its volume; nothing to re-index."
+  requires_approval: true
+  must_not: ["re-create the collection (would drop all vectors)"]

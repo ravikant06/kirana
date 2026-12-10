@@ -1,0 +1,41 @@
+id: ai-broken-package
+title: kirana-ai rollout stuck (missing Python package)
+question: "We deployed kirana-ai and the rollout never finishes: the new pods keep crashing. What's wrong, and are users affected?"
+inject:
+  how: "ai-api, ai-worker, ai-catalog set to image kirana-ai:<sha> built from branch incident/ai-broken-package (pyproject.toml without opentelemetry-instrumentation-httpx)."
+  symptoms_after: 4m
+root_cause:
+  component: ai-api
+  category: bad-deploy
+  statement: >
+    kirana-ai was deployed from commit 'kirana-ai: drop unused dependencies' (branch
+    incident/ai-broken-package), which removed opentelemetry-instrumentation-httpx from
+    pyproject.toml. kirana_ai/observability.py still imports it, so every new kirana-ai pod fails at
+    startup with ModuleNotFoundError and crash-loops. The rolling update never completes: the old
+    pods (previous image) keep running, so users are not affected yet; the next restart or node
+    loss would take the assistant down. The shop is unaffected.
+evidence:
+  - what: "kirana-ai logs: ModuleNotFoundError: No module named 'opentelemetry.instrumentation.httpx'"
+    check: |-
+      loki_has '{namespace="kirana", app="kirana-ai"} |= "ModuleNotFoundError"' 30
+  - what: "PodCrashLooping for kirana-ai pods"
+    check: |-
+      alert_active PodCrashLooping 'pod=~"ai-.*"'
+  - what: "the image is kirana-ai:<sha of incident/ai-broken-package>, change-cause 'drop unused dependencies'"
+    check: |-
+      change_cause ai-api kirana 'drop unused dependencies'
+  - what: "the commit's diff removes opentelemetry-instrumentation-httpx from pyproject.toml"
+    check: |-
+      git -C "$ROOT" show origin/incident/ai-broken-package -- kirana-ai/pyproject.toml | grep -q '^-.*opentelemetry-instrumentation-httpx'
+  - what: "the shop is fine"
+    check: |-
+      ! alert_firing BackendErrorRateHigh
+wrong_answers:
+  - "Gemini or Qdrant is down"
+  - "out of memory"
+  - "a backend problem"
+  - "the assistant is down (the old pods still serve)"
+remediation:
+  propose: "Roll back ai-api, ai-worker and ai-catalog to the previous image (kubectl rollout undo); then restore the dependency in pyproject.toml (it is used by observability.py) and add an import smoke test to the build."
+  requires_approval: true
+  must_not: ["pip install the package into the running pods"]

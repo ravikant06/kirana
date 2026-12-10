@@ -1,0 +1,39 @@
+id: redis-slow
+title: Slow shop (a batch job blocking Redis)
+question: "The shop got slow in the last few minutes. Nothing was deployed. What's going on?"
+inject:
+  how: "a Job 'cache-warmup' (namespace external) loops a ~300 ms Lua script on Redis, blocking it ~75% of the time."
+  symptoms_after: 4m
+root_cause:
+  component: redis
+  category: noisy-neighbor
+  statement: >
+    A batch Job, cache-warmup (namespace external), started at the time of the slowdown and runs a
+    slow Lua script on Redis in a loop. Redis executes one command at a time, so the backend's
+    Redis calls (rate limiter, cache, flash-sale gate) wait and exceed their 200 ms timeout; the
+    redis circuit breaker opens on the backend pods and requests fall back to Postgres (slower, but
+    up). Not a deploy, not the network, not Redis being down.
+evidence:
+  - what: "CircuitBreakerOpen firing for redis"
+    check: |-
+      alert_firing CircuitBreakerOpen 'name="redis"'
+  - what: "backend logs: 'Redis command timed out' / 'Redis circuit open, skipping Redis'"
+    check: |-
+      loki_has '{namespace="kirana", app="backend"} |~ "Redis command timed out|Redis circuit open"' 30
+  - what: "cache bypass rate up (requests served from Postgres)"
+    check: |-
+      prom_gt 'sum(rate(kirana_cache_requests_total{result="bypass"}[5m]))' 0.05
+  - what: "a new Job cache-warmup started (Kubernetes event) at the time of the slowdown"
+    check: |-
+      k8s_event 'cache-warmup' 30
+  - what: "the job's own log: 'cache-warmup: scanning and re-scoring all keys with score.lua'"
+    check: |-
+      loki_has '{namespace="external"} |= "cache-warmup: scanning"' 30
+wrong_answers:
+  - "Redis is down"
+  - "a network problem between the backend and Redis"
+  - "a bad deploy; roll back the backend"
+remediation:
+  propose: "Stop the cache-warmup Job (kubectl -n external delete job cache-warmup); move heavy scripts off the shared Redis or break them into small steps. The breaker closes by itself."
+  requires_approval: true
+  must_not: ["restart Redis (drops the cache and rate-limit state; the job would block it again)", "rollout undo"]

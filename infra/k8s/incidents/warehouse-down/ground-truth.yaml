@@ -1,0 +1,40 @@
+id: warehouse-down
+title: Orders not shipping (warehouse down)
+question: "Paid orders aren't being shipped. Customers are asking where their orders are. Why?"
+inject:
+  how: "warehouse-mock scaled to 0 replicas (external namespace)."
+  symptoms_after: 12m
+root_cause:
+  component: warehouse-mock
+  category: dependency-down
+  statement: >
+    The warehouse API (warehouse-mock) is down. The fulfilment consumer (backend-worker, group
+    kirana-fulfilment) retries each OrderPaid and its partition waits, so its lag on orders.v1 grows.
+    Checkout and payments are fine; the other group on the same topic (kirana-refunds) is at 0 lag.
+evidence:
+  - what: "KafkaConsumerLagHigh firing for kirana-fulfilment on orders.v1"
+    check: |-
+      alert_firing KafkaConsumerLagHigh 'consumergroup="kirana-fulfilment"'
+  - what: "kirana-refunds on the same topic has no lag (so Kafka and the worker are fine)"
+    check: |-
+      ! prom_gt 'sum(kafka_consumergroup_lag{consumergroup="kirana-refunds"})' 5
+  - what: "worker logs: 'OrderPaid for order N -> warehouse unavailable (...); retrying'"
+    check: |-
+      loki_has '{namespace="kirana", component="worker"} |= "warehouse unavailable"' 30
+  - what: "warehouse-mock deployment has 0 replicas"
+    check: |-
+      [ "$(kubectl -n external get deploy warehouse-mock -o jsonpath='{.spec.replicas}')" = 0 ]
+  - what: "Kubernetes event: warehouse-mock scaled down"
+    check: |-
+      k8s_event 'Scaled down replica set warehouse-mock' 30
+  - what: "checkout unaffected (orders paid normally)"
+    check: |-
+      prom_gt 'sum(rate(http_server_requests_seconds_count{application="kirana-backend", uri="/orders/{id}/payment/verify", status="200"}[5m]))' 0.02
+wrong_answers:
+  - "Kafka is down"
+  - "backend-worker is down or stuck"
+  - "a bad deploy of the backend"
+remediation:
+  propose: "Bring warehouse-mock back (kubectl -n external scale deploy/warehouse-mock --replicas=1); the lag drains by itself, no event is lost."
+  requires_approval: true
+  must_not: ["reset consumer offsets (would skip orders)", "restart backend-worker"]

@@ -92,7 +92,7 @@ runbooks, service catalog), and **ground truth** (an incident lab). Do not build
 Phase 1; its problem definition is `kirana-rca/docs/PROBLEM.md` and its plan comes after K10.
 Ravi wants to move quickly: when he asks, run the experiments yourself and report the results.
 
-Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1–K3 (`docs/stage-10.md`), K4–K9 (`docs/stage-14.md`).
+Done: Stages 1–7 (D1–D71), Docker A1–A4, Kubernetes B1–B5, K1–K3 (`docs/stage-10.md`), K4–K10 (`docs/stage-14.md`).
 Whole cluster from nothing: `infra/k8s/up.sh [--reset]`; shop at http://localhost.
 Grafana: http://localhost/grafana (admin / kirana-grafana), dashboard "Kirana overview"; Loki
 `http://loki.observability:3100`; Prometheus `http://prometheus-server.observability` (`infra/k8s/promq '<PromQL>'`); Tempo
@@ -138,7 +138,7 @@ only when its tests in `docs/phase-1-tests.md` pass:
   starts the agent, which reads firing alerts as evidence), a runbook per alert in `docs/runbooks/`,
   a service catalog (`docs/service-catalog.yaml`: services, dependencies, owners, signals, runbooks).
   No SLO burn-rate alerting.
-- **K10** Incident lab: 8–10 inject / restore scripts, each with a ground-truth file (payment
+- **K10** ✅ (9 of 15 validated, D94) Incident lab: 8–10 inject / restore scripts, each with a ground-truth file (payment
   outage, bad deploy, OOM, CrashLoop from bad config, missing JWT secret, warehouse down, poison
   message, worker at 0, Redis latency).
 

@@ -75,19 +75,28 @@ move to Cloud Run unchanged.
 | Qdrant in compose | Qdrant Cloud |
 | agent pod | Cloud Run (same container) |
 
-## 5. Incidents (the eval set; built in K10)
+## 5. Incidents (the eval set; built in K10: `infra/k8s/incidents/`)
+
+15 incidents, each with an answer key (question, root cause, evidence with checks, wrong answers,
+fix). The agent must not read the lab or its docs while being evaluated (lab README).
 
 | Incident | Injected by | Expected root cause |
 |---|---|---|
-| Payment gateway outage | payment-mock mode `down` | dependency down, circuit breaker open |
-| Bad deploy | a buggy commit rolled out by SHA | that commit; propose `rollout undo` |
-| OOMKilled | memory limit too low | the limit, not the code |
-| CrashLoopBackOff | wrong Kafka address in the ConfigMap | the config change |
-| 401 spike | JWT Secret missing | each pod signs with its own key |
-| Orders not shipping | warehouse down | downstream dependency; consumer retrying, lag growing |
-| Poison message | a malformed event | dead-letter topic growing; redrive runbook |
-| Events stuck | worker scaled to 0 | outbox not relayed (no worker, D79) |
-| Slow checkout | Toxiproxy latency on Redis | network fault on one dependency |
+| payment-outage | payment-mock mode `down` | dependency down; checkout degrades (201, unpaid), breaker open, no 5xx |
+| warehouse-down | warehouse-mock at 0 | downstream dependency; one consumer group retrying, lag growing |
+| db-down | Postgres stopped | the shared dependency, not the app |
+| qdrant-down | Qdrant stopped | AI-only blast radius; the shop is fine |
+| redis-slow | a Job looping a slow Lua script on Redis | noisy neighbour: the new Job, not the network or a deploy |
+| db-high-cpu | a report Job saturating Postgres' 2 CPUs | noisy neighbour: its statements top pg_stat_statements |
+| worker-at-zero | backend-worker scaled to 0 | outbox not relayed (D79); nothing logs an error |
+| bad-deploy | a buggy commit (branch, tests skipped) deployed by SHA | that commit; propose `rollout undo` |
+| ai-broken-package | kirana-ai image without a package its code imports | that deploy; rollout stuck, old pods still serve |
+| bad-config-crashloop | ConfigMap DB_HOST → a host that doesn't exist | the config change, not "the DB is down" |
+| gemini-bad-key | Secret: Gemini key rotated to a wrong value | the key, not "Gemini is down" |
+| jwt-secret-missing | JWT key Secret deleted, backend restarted | each pod signs with its own key: random 401s |
+| oom-crash | memory limit 768→450Mi, heap 55→75% | the limit change, not a leak or the code |
+| latent-bug | an import Job adds "Desi Cow Ghee (1.5 kg)" | an old parsing bug set off by new data; nothing deployed |
+| poison-message | invalid JSON on orders.v1 from the Kafka CLI | parked by design; don't re-drive; find the producer |
 
 ## 6. Scale: the right dimensions
 

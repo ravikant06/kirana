@@ -179,6 +179,29 @@ class TracePropagationIntegrationTest {
     }
 
     @Test
+    void aDependencyAnswering5xxIsAnErrorSpan() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/orders", exchange -> {
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        });
+        server.start();
+        HttpClient http = traced.wrap(HttpClient.newHttpClient());
+        Span request = tracer.nextSpan().name("POST /orders").start();
+        try (Tracer.SpanInScope ignored = tracer.withSpan(request)) {
+            http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/orders"))
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding());
+        } finally {
+            request.end();
+            server.stop(0);
+        }
+        tracerProvider.forceFlush().join(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(exported.spans).as("the 503 call's span is marked error")
+                .anyMatch(s -> s.getTraceId().equals(request.context().traceId()) && s.getName().startsWith("HTTP POST")
+                        && s.getStatus().getStatusCode() == io.opentelemetry.api.trace.StatusCode.ERROR);
+    }
+
+    @Test
     void sqlInsideATraceIsAChildSpanAndSqlOutsideIsNotTraced() {
         Span request = tracer.nextSpan().name("GET /products").start();
         try (Tracer.SpanInScope ignored = tracer.withSpan(request)) {

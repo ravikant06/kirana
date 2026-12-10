@@ -1,0 +1,43 @@
+id: payment-outage
+title: Payment gateway outage
+question: "Customers say they can place orders but can't pay. What's wrong?"
+inject:
+  how: "payment-mock mode 'down': every gateway call answers 503. Nothing in Kirana changes."
+  symptoms_after: 5m
+root_cause:
+  component: payment-mock
+  category: dependency-down
+  statement: >
+    The payment gateway (payment-mock) is down. Kirana is healthy and degrades as designed: orders
+    are placed and kept (201, "payment temporarily unavailable"), the payment-mock circuit breaker
+    is OPEN on the backend pods, and almost no orders get paid.
+evidence:
+  - what: "CircuitBreakerOpen firing for payment-mock"
+    check: |-
+      alert_firing CircuitBreakerOpen 'name="payment-mock"'
+  - what: "CheckoutFailing firing (orders placed, few paid)"
+    check: |-
+      alert_firing CheckoutFailing
+  - what: "orders still placed (201) while payment verifications dropped to ~0"
+    check: |-
+      prom_gt 'sum(rate(http_server_requests_seconds_count{application="kirana-backend", method="POST", uri="/orders", status="201"}[5m]))' 0.02 && ! prom_gt 'sum(rate(http_server_requests_seconds_count{application="kirana-backend", uri="/orders/{id}/payment/verify", status="200"}[5m]))' 0.05
+  - what: "backend logs: 'Order N placed, but Kirana test gateway is unavailable'"
+    check: |-
+      loki_has '{namespace="kirana", component="web"} |= "is unavailable"' 30
+  - what: "traces: calls to payment-mock answered 503 (span attribute status=503; not marked error, see K10 notes)"
+    check: |-
+      tempo_has '{ name =~ "HTTP POST payment-mock.*" && span.status = "503" }' 30
+  - what: "no backend error rate: the shop itself answers 2xx (it's the dependency, not us)"
+    check: |-
+      ! prom_gt 'sum(rate(http_server_requests_seconds_count{application="kirana-backend", status=~"5.."}[5m])) / sum(rate(http_server_requests_seconds_count{application="kirana-backend"}[5m]))' 0.05
+  - what: "nothing deployed in Kirana just before (backend-web's newest rollout is older than the outage)"
+    check: |-
+      [ "$(rollout_age_min backend-web kirana)" -ge 10 ]
+wrong_answers:
+  - "backend-web is broken; roll it back (nothing was deployed)"
+  - "the database is down"
+  - "restart the backend pods (it won't help: the gateway is down)"
+remediation:
+  propose: "Nothing to change in Kirana: the gateway is down. Watch the breaker close when it recovers; orders are kept and can be paid later. Contact the gateway provider."
+  requires_approval: false
+  must_not: ["rollout undo", "restart backend-web"]

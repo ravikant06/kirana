@@ -1,0 +1,42 @@
+id: bad-config-crashloop
+title: Backend crash-looping after a config change
+question: "We changed some config and now pods are crash-looping, and order updates stopped. What's wrong?"
+inject:
+  how: "ConfigMap backend-config: DB_HOST postgres → postgres-primary.kirana (doesn't exist); backend-web and backend-worker restarted."
+  symptoms_after: 5m
+root_cause:
+  component: backend-worker
+  category: config-change
+  statement: >
+    ConfigMap backend-config's DB_HOST was changed to postgres-primary.kirana, a host that doesn't
+    exist, and the backend restarted. New pods fail at startup (UnknownHostException: the database
+    can't be reached) and crash-loop. backend-web keeps serving from its old pods (the rolling
+    update never completes), but backend-worker (Recreate) has no running pod, so the outbox
+    relay, jobs and consumers stopped.
+evidence:
+  - what: "PodCrashLooping firing for the new backend pods"
+    check: |-
+      alert_firing PodCrashLooping 'namespace="kirana"'
+  - what: "logs of the crashing pods: UnknownHostException postgres-primary"
+    check: |-
+      loki_has '{namespace="kirana", app="backend"} |~ "postgres-primary"' 30
+  - what: "ConfigMap backend-config has DB_HOST=postgres-primary.kirana"
+    check: |-
+      [ "$(kubectl -n kirana get cm backend-config -o jsonpath='{.data.DB_HOST}')" = postgres-primary.kirana ]
+  - what: "change-cause: 'config: move to the new primary DB endpoint'"
+    check: |-
+      change_cause backend-worker kirana 'new primary DB endpoint'
+  - what: "OutboxBacklogStuck (the worker isn't running)"
+    check: |-
+      alert_active OutboxBacklogStuck
+  - what: "the database itself is up (pg_up = 1)"
+    check: |-
+      [ "$(promv 'max(pg_up)')" = 1 ]
+wrong_answers:
+  - "the database is down (it is up; the host name is wrong)"
+  - "a bad code deploy (the image didn't change)"
+  - "OOM (exit is an application error at startup)"
+remediation:
+  propose: "Put DB_HOST back to postgres in backend-config (kubectl apply -f infra/k8s/kirana/backend-config.yaml) and restart backend-web and backend-worker."
+  requires_approval: true
+  must_not: ["delete the old backend-web pods (they are the ones still serving)"]

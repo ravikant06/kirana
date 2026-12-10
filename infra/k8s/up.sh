@@ -69,6 +69,9 @@ helm upgrade --install prometheus prometheus-community/prometheus --version 31.0
   -f $O/prometheus-values.yaml -f $O/alert-rules.yaml --wait --timeout 6m   # K9: alert rules
 helm upgrade --install kafka-exporter prometheus-community/prometheus-kafka-exporter --version 4.2.0 \
   -n observability -f $O/kafka-exporter-values.yaml --wait
+# K10: Postgres' own metrics (active queries, longest transaction, top statements by time).
+helm upgrade --install postgres-exporter prometheus-community/prometheus-postgres-exporter --version 8.3.1 \
+  -n observability -f $O/postgres-exporter-values.yaml --wait
 # K8: traces. Tempo stores them; alloy-traces is the collector apps and Envoy send spans to.
 helm upgrade --install tempo grafana-community/tempo --version 3.2.1 -n observability \
   -f $O/tempo-values.yaml --wait --timeout 6m

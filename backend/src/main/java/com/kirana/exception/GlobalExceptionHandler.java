@@ -23,6 +23,10 @@ import com.kirana.idempotency.IdempotencyInProgressException;
 import com.kirana.idempotency.IdempotencyKeyReusedException;
 import com.kirana.idempotency.IdempotencyUnavailableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.filter.ServerHttpObservationFilter;
+import io.micrometer.common.KeyValue;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
@@ -83,6 +87,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(StorageException.class)
     public ProblemDetail storage(StorageException ex) {
         log.error("Object storage call failed", ex);
+        markError(ex);
         return problem(HttpStatus.SERVICE_UNAVAILABLE, "Storage unavailable", ex.getMessage());
     }
 
@@ -90,6 +95,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(PaymentUnavailableException.class)
     public ResponseEntity<ProblemDetail> paymentUnavailable(PaymentUnavailableException ex) {
         log.warn("Payment unavailable: {}", ex.getMessage());
+        markError(ex);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .header(HttpHeaders.RETRY_AFTER, "15")
                 .body(problem(HttpStatus.SERVICE_UNAVAILABLE, "Payment unavailable",
@@ -100,6 +106,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(RazorpayStyleGateway.GatewayRejectedException.class)
     public ProblemDetail gatewayRejected(RazorpayStyleGateway.GatewayRejectedException ex) {
         log.error("Payment gateway rejected a request: {}", ex.getMessage());
+        markError(ex);
         return problem(HttpStatus.BAD_GATEWAY, "Payment gateway error", "The payment gateway refused the request.");
     }
 
@@ -160,6 +167,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler({CannotCreateTransactionException.class, DataAccessResourceFailureException.class})
     public ProblemDetail databaseUnavailable(Exception ex) {
         log.warn("Database unavailable: {}", ex.getMessage());
+        markError(ex);
         return problem(HttpStatus.SERVICE_UNAVAILABLE, "Database busy",
                 "No database connection was available. Try again in a moment.");
     }
@@ -174,6 +182,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ProblemDetail unexpected(Exception ex) {
         log.error("Unhandled exception", ex);
+        markError(ex);
         return problem(HttpStatus.INTERNAL_SERVER_ERROR, "Internal error", "Something went wrong on our side");
     }
 
@@ -205,5 +214,22 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail pd = ProblemDetail.forStatusAndDetail(status, detail);
         pd.setTitle(title);
         return pd;
+    }
+
+    /**
+     * K10: a 5xx answered here would otherwise look like a success to tracing and metrics: the
+     * exception was handled, so the request's observation never saw it (span not marked error,
+     * metric tag exception="none"). Found in the K10 latent-bug and bad-deploy incidents, where
+     * TraceQL `status = error` found none of the failing requests. This attaches the exception to
+     * the request's observation: the span gets status ERROR and the exception, the metric gets
+     * exception="NumberFormatException" (for example).
+     */
+    private static void markError(Throwable ex) {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+            ServerHttpObservationFilter.findObservationContext(attrs.getRequest()).ifPresent(c -> {
+                c.setError(ex);                                                    // metric tag exception=...
+                c.addHighCardinalityKeyValue(KeyValue.of("error", ex.getClass().getSimpleName()));  // span: ERROR
+            });
+        }
     }
 }

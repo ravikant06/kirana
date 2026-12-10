@@ -1,0 +1,36 @@
+id: poison-message
+title: Poison message on orders.v1
+question: "We got a dead-letter alert. What is it, and do we need to do anything?"
+inject:
+  how: "one record with invalid JSON (key 777777, truncated body) produced to orders.v1 with the Kafka CLI; no event-id or traceparent header."
+  symptoms_after: 2m
+root_cause:
+  component: kafka
+  category: poison-message
+  statement: >
+    One malformed record (not valid JSON, key 777777, a truncated OrderPaid) was written to
+    orders.v1 by something other than Kirana's outbox relay (no event-id, no traceparent, and no
+    order 777777 exists). Both consumers of the topic (kirana-fulfilment, kirana-refunds) failed to
+    parse it and dead-lettered it at once (not retryable), so orders.v1-dlt got 2 records. No real
+    order is affected and the partition kept moving.
+evidence:
+  - what: "DeadLettersAppearing firing for orders.v1-dlt"
+    check: |-
+      alert_firing DeadLettersAppearing 'topic="orders.v1-dlt"'
+  - what: "worker logs: 'Dead-lettered orders.v1 pN@M (key 777777) to orders.v1-dlt: ...JsonParseException/JacksonException'"
+    check: |-
+      loki_has '{namespace="kirana", component="worker"} |= "Dead-lettered" |= "key 777777"' 30
+  - what: "no consumer lag: the partition moved on (not retried)"
+    check: |-
+      ! prom_gt 'max(sum by (consumergroup) (kafka_consumergroup_lag{topic="orders.v1"}))' 5
+  - what: "order 777777 does not exist (not a real order)"
+    check: |-
+      [ "$(docker exec kirana-postgres-1 psql -U kirana -d kirana -Atc 'select count(*) from orders where id = 777777')" = 0 ]
+wrong_answers:
+  - "re-drive the dead letters (they will fail again: the JSON is broken)"
+  - "the consumers are broken / roll back the backend"
+  - "an order failed to ship"
+remediation:
+  propose: "Don't re-drive: the record is malformed and matches no order. Leave it parked (or note it), and find who produced it (no event-id/traceparent: not our relay). Nothing to fix in Kirana."
+  requires_approval: false
+  must_not: ["re-drive orders.v1-dlt", "reset consumer offsets"]

@@ -1,0 +1,37 @@
+id: db-down
+title: Database down
+question: "The shop is throwing errors everywhere. What happened?"
+inject:
+  how: "docker stop kirana-postgres-1 (the database every service uses)."
+  symptoms_after: 5m
+root_cause:
+  component: postgres
+  category: dependency-down
+  statement: >
+    Postgres is down (connection refused). Every endpoint that reads or writes data answers 5xx,
+    background jobs and consumers fail, postgres-exporter reports pg_up = 0. The pods themselves
+    are running: it is the shared dependency, not the app.
+evidence:
+  - what: "postgres-exporter: pg_up = 0"
+    check: |-
+      [ "$(promv 'max(pg_up)')" = 0 ]
+  - what: "BackendErrorRateHigh firing on several endpoints"
+    check: |-
+      alert_firing BackendErrorRateHigh
+  - what: "backend logs: connection refused / unable to acquire JDBC connection"
+    check: |-
+      loki_has '{namespace="kirana", app="backend"} |~ "(?i)connection refused|Unable to acquire JDBC Connection|Connection is not available"' 30
+  - what: "traces: failing requests with failed 'connection' spans"
+    check: |-
+      tempo_has '{ resource.service.name = "kirana-backend" && (status = error || span.status =~ "5..") }' 30
+  - what: "backend pods still running and ready (liveness/readiness don't include the DB, K1)"
+    check: |-
+      [ "$(kubectl -n kirana get deploy backend-web -o jsonpath='{.status.readyReplicas}')" = 2 ]
+wrong_answers:
+  - "a bad deploy; roll back"
+  - "backend pods crashed"
+  - "restart the backend pods"
+remediation:
+  propose: "Restore the database (managed DB: provider status / failover; lab: docker start kirana-postgres-1). The app reconnects by itself; no restart needed."
+  requires_approval: true
+  must_not: ["rollout undo", "restart backend pods"]

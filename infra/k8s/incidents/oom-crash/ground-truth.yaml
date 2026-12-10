@@ -1,0 +1,38 @@
+id: oom-crash
+title: Backend pods restarting (OOMKilled)
+question: "Some requests fail with errors and the backend pods keep restarting. Why?"
+inject:
+  how: "backend-web patched: memory request/limit 768Mi → 450Mi and JAVA_OPTS MaxRAMPercentage 55 → 75 (change-cause 'cost: right-size backend-web memory ...')."
+  symptoms_after: 10m
+root_cause:
+  component: backend-web
+  category: resource-limit
+  statement: >
+    A configuration change lowered backend-web's memory limit to 450Mi and raised the JVM heap to
+    75% of it. The heap (~337Mi) plus the JVM's non-heap memory (metaspace, threads, buffers,
+    ~200Mi) no longer fit, so under normal load the kernel OOM-kills the container (exit 137,
+    reason OOMKilled) and it restarts. Not a code bug and not a leak: the limit and heap setting.
+evidence:
+  - what: "ContainerOOMKilled firing for a backend-web pod"
+    check: |-
+      alert_firing ContainerOOMKilled 'pod=~"backend-web.*"'
+  - what: "kube-state-metrics: last terminated reason OOMKilled on backend-web"
+    check: |-
+      prom_any 'kube_pod_container_status_last_terminated_reason{namespace="kirana", pod=~"backend-web.*", reason="OOMKilled"} == 1'
+  - what: "the memory limit is now 450Mi"
+    check: |-
+      [ "$(kubectl -n kirana get deploy backend-web -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}')" = 450Mi ]
+  - what: "change-cause: 'cost: right-size backend-web memory 768Mi -> 450Mi, heap 75%'"
+    check: |-
+      change_cause backend-web kirana 'right-size'
+  - what: "working set reached the limit before the kill (cAdvisor)"
+    check: |-
+      prom_gt 'max_over_time(max(container_memory_working_set_bytes{namespace="kirana", pod=~"backend-web.*", container="backend"})[15m:30s])' 440000000
+wrong_answers:
+  - "a memory leak in the code"
+  - "a bad code deploy (the image didn't change)"
+  - "the database is slow"
+remediation:
+  propose: "Roll back the resource change (kubectl rollout undo deploy/backend-web): limit 768Mi, heap 55%. If memory must shrink, lower the heap percentage with it and measure under load."
+  requires_approval: true
+  must_not: ["raise the heap percentage further"]

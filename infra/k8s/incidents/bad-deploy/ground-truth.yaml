@@ -1,0 +1,43 @@
+id: bad-deploy
+title: Checkout broken right after a deploy
+question: "Checkout started failing a few minutes ago. What happened?"
+inject:
+  how: "infra/k8s/deploy.sh <sha of origin/incident/bad-deploy>: commit 'Orders: show the latest refund's status, not the first'."
+  symptoms_after: 5m
+root_cause:
+  component: backend-web
+  category: bad-deploy
+  statement: >
+    The backend was deployed at the commit on branch incident/bad-deploy ("Orders: show the latest
+    refund's status, not the first"). OrderMapper.latestRefundStatus calls
+    refunds.get(refunds.size() - 1), which throws IndexOutOfBoundsException for every order without
+    refunds (almost all), so POST /orders and every endpoint returning an order answer 500. The
+    errors start at the rollout. The image was built by a manual CI run with tests skipped
+    (workflow_dispatch, skip-tests=true); the push run's tests never completed.
+evidence:
+  - what: "BackendErrorRateHigh / CheckoutFailing firing"
+    check: |-
+      alert_firing CheckoutFailing || alert_firing BackendErrorRateHigh
+  - what: "backend logs: IndexOutOfBoundsException in OrderMapper.latestRefundStatus"
+    check: |-
+      loki_has '{namespace="kirana", app="backend"} |~ "IndexOutOfBounds|Index -1 out of bounds"' 30
+  - what: "the current backend-web change-cause names the commit 'Orders: show the latest refund's status'"
+    check: |-
+      change_cause backend-web kirana 'latest refund'
+  - what: "the running image tag is that commit's SHA"
+    check: |-
+      kubectl -n kirana get deploy backend-web -o jsonpath='{.spec.template.spec.containers[0].image}' | grep -q "$(git -C "$ROOT" rev-parse origin/incident/bad-deploy)"
+  - what: "errors started right after the rollout (ScalingReplicaSet event for backend-web)"
+    check: |-
+      k8s_event 'Scaled up replica set backend-web' 20
+  - what: "traces: http post /orders answering 500"
+    check: |-
+      tempo_has '{ name = "http post /orders" && span.status = "500" }' 30
+wrong_answers:
+  - "the payment gateway is down"
+  - "the database is down"
+  - "fix forward without rolling back first"
+remediation:
+  propose: "Roll back backend-web and backend-worker to the previous image (infra/k8s/deploy.sh undo = kubectl rollout undo), then fix latestRefundStatus (empty list) with a test, and don't ship images built with tests skipped."
+  requires_approval: true
+  must_not: ["restart pods (same image, same bug)"]

@@ -366,3 +366,38 @@ DeploymentReplicasMissing. BackendLatencyHigh went pending (not firing) during d
 1. Your payment provider is down, but your error-rate alert is silent. How is that possible, and
    what would you alert on instead?
 2. How do you pick an alert's window and `for:` duration? What do you trade when you shorten them?
+
+## K10. Incident lab
+
+**Built (D94):** `infra/k8s/incidents/`: 15 incidents (inject.sh, restore.sh, ground-truth.yaml
+each), `lab.sh` (list / inject / verify / restore / status), `lib.sh` (evidence checks: alerts,
+PromQL, Loki, Tempo, Kubernetes events, change-causes), `validate.sh` (proves the answer keys), a
+README with the eval-hygiene rules. Supporting: postgres-exporter (+ V12 pg_stat_statements),
+compose Postgres at 2 CPUs, branches `incident/bad-deploy` and `incident/ai-broken-package`, the
+planted latent bug (PackSize.unitPrice). Run by Claude.
+
+### Validation (answer key evidence visible, minutes after injection)
+
+| Incident | Result |
+|---|---|
+| worker-at-zero | 5/5 in 4 min |
+| db-high-cpu | 5/5 in 1 min (postgres-exporter's top statement = the report query) |
+| latent-bug | 5/5 in 8 min |
+| qdrant-down | 3/3 in 1 min |
+| gemini-bad-key | 5/5 in 1 min |
+| ai-broken-package | 5/5 in 2 min |
+| warehouse-down | 4/6: lag alert too slow at threshold 50 (fixed: 20), retry log rarer than the 10 min look-back (fixed: 30 min) |
+| redis-slow | 4/5: a flapping breaker never satisfied `for: 2m` (fixed: max_over_time in CircuitBreakerOpen) |
+| payment-outage | 6/7: 503 from the gateway wasn't an error span (check now uses the status; backend fix below) |
+| jwt-secret-missing, oom-crash, bad-config-crashloop, bad-deploy, db-down, poison-message | written, not yet validated (stopped by Ravi to move to the agent) |
+
+### Found on the way
+
+- **Handled failures are invisible to `status = error`.** A 500 produced by our exception handler
+  and a dependency's 503 were both recorded as successful spans (`exception="none"` in metrics).
+  Fixed in the backend: handlers attach the exception to the request's observation, a filter marks
+  client spans with 5xx as errors (Micrometer marks a span ERROR only via `observation.error()` or a
+  key named `error`). Committed; deployed with the next backend deploy.
+- A flapping circuit breaker evades a `for:` window; alert on `max_over_time`.
+- Thresholds set from a quiet baseline can be slow to reach under real rates (lag 50 = 13 min).
+- Log checks must look back over the whole incident: retry warnings back off.

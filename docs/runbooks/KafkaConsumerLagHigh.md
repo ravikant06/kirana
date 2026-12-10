@@ -1,6 +1,6 @@
 # KafkaConsumerLagHigh
 
-**Means:** a consumer group is over 50 records behind on a topic for 5 min (normal: 0–1). Read
+**Means:** a consumer group is over 20 records behind on a topic for 5 min (normal: 0–1). Read
 from the brokers by kafka-exporter, so it keeps reporting when the consumer itself is down.
 **Users feel:** depends on the group (below): late shipping, late refunds, a stale assistant.
 **Ticket.**

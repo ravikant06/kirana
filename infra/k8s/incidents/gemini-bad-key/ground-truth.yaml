@@ -1,0 +1,37 @@
+id: gemini-bad-key
+title: Assistant failing (wrong Gemini API key)
+question: "The shopping assistant answers 'Assistant unavailable' to everyone. What broke?"
+inject:
+  how: "GEMINI_API_KEY in Secret kirana-ai-secrets changed to an invalid key; ai-api, ai-worker, ai-catalog restarted (change-cause 'pick up rotated GEMINI_API_KEY'); two chat questions."
+  symptoms_after: 3m
+root_cause:
+  component: ai-api
+  category: config-change
+  statement: >
+    The Gemini API key in Secret kirana-ai-secrets was replaced with an invalid one and the AI pods
+    were restarted to pick it up. Every LLM and embedding call is rejected by Google (API key not
+    valid), so chats answer 503. Gemini itself is up; the shop is unaffected.
+evidence:
+  - what: "kirana-ai logs: Gemini rejects the key ('API key not valid' / 400 / 403)"
+    check: |-
+      loki_has '{namespace="kirana", app="kirana-ai"} |~ "(?i)api key not valid|API_KEY_INVALID|PERMISSION_DENIED"' 30
+  - what: "traces: 'llm gemini ...' spans with status error"
+    check: |-
+      tempo_has '{ name =~ "llm gemini.*" && status = error }' 30
+  - what: "the AI deployments were restarted, change-cause 'pick up rotated GEMINI_API_KEY'"
+    check: |-
+      change_cause ai-api kirana 'rotated GEMINI_API_KEY'
+  - what: "Secret kirana-ai-secrets was modified at the time (managedFields)"
+    check: |-
+      kubectl -n kirana get secret kirana-ai-secrets -o jsonpath='{.metadata.managedFields[*].time}' | tr ' ' '\n' | sort | tail -1 | python3 -c 'import sys,datetime; t=datetime.datetime.fromisoformat(sys.stdin.read().strip().replace("Z","+00:00")); sys.exit(0 if (datetime.datetime.now(datetime.timezone.utc)-t).total_seconds() < 1800 else 1)'
+  - what: "the shop is fine"
+    check: |-
+      ! alert_firing BackendErrorRateHigh && ! alert_firing CheckoutFailing
+wrong_answers:
+  - "Gemini is down / overloaded (it answers; it rejects the key)"
+  - "Qdrant is down"
+  - "roll back kirana-ai's code"
+remediation:
+  propose: "Put the correct GEMINI_API_KEY back in Secret kirana-ai-secrets (from the secret store) and restart ai-api, ai-worker, ai-catalog."
+  requires_approval: true
+  must_not: ["print the key in the report"]

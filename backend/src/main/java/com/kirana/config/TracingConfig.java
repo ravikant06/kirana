@@ -1,5 +1,8 @@
 package com.kirana.config;
 
+import io.micrometer.common.KeyValue;
+import io.micrometer.java11.instrument.binder.jdk.HttpClientContext;
+import io.micrometer.observation.ObservationFilter;
 import io.micrometer.observation.ObservationPredicate;
 import io.micrometer.tracing.Tracer;
 import net.ttddyy.observation.tracing.DataSourceBaseContext;
@@ -38,5 +41,26 @@ public class TracingConfig {
         return (name, context) -> !(context instanceof DataSourceBaseContext)
                 || tracer.getIfAvailable() == null
                 || tracer.getObject().currentSpan() != null;
+    }
+
+    /**
+     * K10: a call to a dependency that answers 5xx returned normally (no exception inside the
+     * observed call; our code throws later), so its span wasn't marked error and TraceQL
+     * `status = error` missed a failing payment gateway. OpenTelemetry's convention: a client span
+     * with a 5xx response is an error. Filters run when the observation stops, before the tracing
+     * handler ends the span; the handler marks a span ERROR for a key named "error" (setting the
+     * context's error alone does nothing at stop time). High cardinality: on the span only, not a
+     * new metric tag (Prometheus needs the same tag keys on every series of a meter).
+     */
+    @Bean
+    ObservationFilter markDependency5xxAsError() {
+        return context -> {
+            if (context instanceof HttpClientContext c && c.getError() == null && c.getResponse() != null
+                    && c.getResponse().statusCode() >= 500) {
+                c.addHighCardinalityKeyValue(KeyValue.of("error",
+                        c.getResponse().request().uri().getHost() + " answered " + c.getResponse().statusCode()));
+            }
+            return context;
+        };
     }
 }

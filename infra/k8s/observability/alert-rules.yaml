@@ -74,7 +74,8 @@ serverFiles:
               runbook: docs/runbooks/OutboxBacklogStuck.md
 
           - alert: KafkaConsumerLagHigh
-            expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 50
+            # Normal: 0-1. 20 for 5 min = stuck (50 took 13 min to reach at ~7 paid orders/min, K10).
+            expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 20
             for: 5m
             labels: { severity: ticket, service: kafka }
             annotations:
@@ -91,7 +92,10 @@ serverFiles:
       - name: kirana-dependencies      # something we call is unhealthy
         rules:
           - alert: CircuitBreakerOpen
-            expr: max by (name) (resilience4j_circuitbreaker_state{state=~"open|forced_open"}) == 1
+            # max_over_time: a breaker that FLAPS (open, half-open test passes, closed, open again)
+            # never stays open 2 min in a row, so `== 1 for 2m` alone missed it (K10 redis-slow).
+            # This fires when it was open at some point in every 5 min window for 2 min.
+            expr: max by (name) (max_over_time(resilience4j_circuitbreaker_state{state=~"open|forced_open"}[5m])) == 1
             for: 2m
             labels: { severity: ticket, service: backend-web }
             annotations:

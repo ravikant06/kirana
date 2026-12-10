@@ -40,6 +40,9 @@ services:
     # It must be preloaded at server start; the extension itself is created once with
     # CREATE EXTENSION (see infra/seed/README.md).
     command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=all"]
+    # K10 (D94): 2 CPUs, like a small managed instance. Without a limit a heavy query could take all
+    # of Docker's CPUs and slow the kind nodes too, hiding which part is the bottleneck.
+    cpus: 2
     environment:
       POSTGRES_DB: kirana
       POSTGRES_USER: kirana

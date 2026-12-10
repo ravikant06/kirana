@@ -1,6 +1,7 @@
 # CircuitBreakerOpen
 
-**Means:** on at least one backend pod, a circuit breaker has been OPEN for 2 min: too many recent
+**Means:** on at least one backend pod, a circuit breaker has been OPEN at some point in every
+5-minute window for 2 min (steadily open, or flapping open / closed): too many recent
 calls to that dependency failed or were too slow, so calls now fail fast without trying. Every 30 s
 or so it lets a few through (HALF_OPEN) to test; enough successes close it again. Each pod has its
 own breakers: pods can disagree for a while.
