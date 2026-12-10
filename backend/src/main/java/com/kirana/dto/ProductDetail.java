@@ -13,5 +13,6 @@ public record ProductDetail(
         Instant createdAt,
         Instant updatedAt,
         long version,
-        String category) {
+        String category,
+        Double unitPrice) {    // per kg or per litre, from the pack size in the name; null if none
 }

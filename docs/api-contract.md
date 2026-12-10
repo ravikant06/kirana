@@ -147,7 +147,9 @@ the newest shoppers. It never returns the whole table.
 
     ProductSummary = { id, name, price, stock, thumbnailUrl, category }
     ProductDetail  = { id, name, description, price, stock,
-                       images: [Image], createdAt, updatedAt, version, category }
+                       images: [Image], createdAt, updatedAt, version, category, unitPrice }
+    unitPrice: price per kg (for g / kg in the name) or per litre (ml / L), from the pack size in
+               the name ("Assam Tea (500 g)" at 260 → 520.0); null when the name has no size.
 
 `category` (AI track, Phase 4 prep) is optional free text, at most 100 characters; blank means
 none. The admin form offers a fixed list (`CATEGORIES` in `frontend/src/api.js`), and the AI's

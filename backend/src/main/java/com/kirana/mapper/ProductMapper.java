@@ -21,12 +21,14 @@ public final class ProductMapper {
 
     public static ProductDetail toDetail(Product p, int stock, List<ImageResponse> images) {
         return new ProductDetail(p.getId(), p.getName(), p.getDescription(), p.getPrice(), stock,
-                images, p.getCreatedAt(), p.getUpdatedAt(), p.getVersion(), p.getCategory());
+                images, p.getCreatedAt(), p.getUpdatedAt(), p.getVersion(), p.getCategory(),
+                PackSize.unitPrice(p.getName(), p.getPrice()));
     }
 
     public static ProductDetail toDetail(ProductSnapshot p, int stock, List<ImageResponse> images) {
         return new ProductDetail(p.id(), p.name(), p.description(), p.price(), stock,
-                images, p.createdAt(), p.updatedAt(), p.version(), p.category());
+                images, p.createdAt(), p.updatedAt(), p.version(), p.category(),
+                PackSize.unitPrice(p.name(), p.price()));
     }
 
     public static ProductSnapshot toSnapshot(Product p, List<ProductImage> activeImages) {

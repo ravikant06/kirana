@@ -67,7 +67,7 @@ class ProductControllerTest {
     @Test
     void numericPriceIsAcceptedAsWellAsString() throws Exception {
         when(products.create(any())).thenReturn(new ProductDetail(7L, "Tea", null, 80.0, 0, List.of(),
-                Instant.EPOCH, Instant.EPOCH, 0, "Beverages"));
+                Instant.EPOCH, Instant.EPOCH, 0, "Beverages", null));
 
         mvc.perform(post("/products").with(com.kirana.auth.TestAuth.admin()).contentType(MediaType.APPLICATION_JSON)
                         .content("""
