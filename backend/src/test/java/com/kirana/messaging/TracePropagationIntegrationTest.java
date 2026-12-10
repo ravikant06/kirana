@@ -170,6 +170,12 @@ class TracePropagationIntegrationTest {
         assertThat(received.get()).as("traceparent the warehouse received")
                 .startsWith("00-" + request.context().traceId() + "-")
                 .doesNotContain(request.context().spanId());          // the call's own (child) span
+        tracerProvider.forceFlush().join(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(exported.spans).as("the call's span names the host it called")
+                .anyMatch(s -> s.getName().equals("HTTP POST 127.0.0.1")
+                        && "127.0.0.1".equals(s.getAttributes().asMap().entrySet().stream()
+                                .filter(e -> e.getKey().getKey().equals("server.address")).map(e -> String.valueOf(e.getValue()))
+                                .findFirst().orElse(null)));
     }
 
     @Test

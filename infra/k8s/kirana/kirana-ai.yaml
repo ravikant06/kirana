@@ -22,6 +22,8 @@ data:
   MINIO_ENDPOINT: minio:9000                # what kirana-ai calls
   MINIO_PUBLIC_URL: http://localhost:9000   # what the BROWSER uses in upload links (your Mac)
   LOG_FORMAT: ecs                           # K5: JSON lines, same fields as the backend
+  # K8: spans to the collector (Alloy) → Tempo, next to the backend's. OTLP over HTTP.
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://alloy-traces.observability:4318/v1/traces"
 ---
 # One-time setup, as a Job: run to completion, retried on failure, never restarted once done.
 # Both steps are idempotent (Alembic skips applied migrations; existing topics/bucket are kept),

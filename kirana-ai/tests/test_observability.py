@@ -42,3 +42,32 @@ def test_a_record_without_traceparent_starts_a_new_trace():
     with observability.continue_trace_from_kafka([("event-id", b"e-2")], "consume kb.documents.v1"):
         line = _line("indexed")
     assert len(line["trace.id"]) == 32 and line["trace.id"] != TRACE_ID
+
+
+def test_an_llm_call_is_a_child_span_of_the_request_with_its_model_tokens_and_error():
+    """K8: the provider SDK makes no spans, so the adapter records one per call."""
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from kirana_ai.llm.base import _record_span
+    from kirana_ai.llm.types import CallRecord, Usage
+
+    exported = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exported))
+    tracer = provider.get_tracer("test")
+    original = trace.get_tracer
+    trace.get_tracer = lambda *a, **k: provider.get_tracer(*a, **k)    # set_tracer_provider works once only
+    try:
+        with tracer.start_as_current_span("POST /v1/chat") as request:
+            _record_span(CallRecord(provider="gemini", model="m", ok=True, latency_ms=1200,
+                                    usage=Usage(input_tokens=900, output_tokens=40)))
+            _record_span(CallRecord(provider="gemini", model="m", ok=False, latency_ms=56000,
+                                    error="503 UNAVAILABLE"))
+    finally:
+        trace.get_tracer = original
+    ok, failed = [s for s in exported.get_finished_spans() if s.name == "llm gemini m"]
+    assert ok.parent.span_id == request.get_span_context().span_id
+    assert ok.attributes["gen_ai.usage.input_tokens"] == 900
+    assert (ok.end_time - ok.start_time) == 1200 * 1_000_000          # back-dated by the latency
+    assert failed.status.status_code.name == "ERROR"
+    assert failed.status.description == "503 UNAVAILABLE"

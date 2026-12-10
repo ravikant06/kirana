@@ -33,6 +33,15 @@ datasources:
         isDefault: true
         jsonData:
           maxLines: 2000
+          # K8: log -> trace. Lines with a trace_id (structured metadata, K6) get an "Open trace"
+          # link. ($$ is a literal $ in provisioning files.)
+          derivedFields:
+            - name: trace_id
+              matcherType: label
+              matcherRegex: trace_id
+              datasourceUid: tempo
+              url: "$${__value.raw}"
+              urlDisplayLabel: Open trace
       - name: Prometheus          # K7
         type: prometheus
         uid: prometheus
@@ -40,6 +49,25 @@ datasources:
         access: proxy
         jsonData:
           timeInterval: 15s       # = the scrape interval, so $__rate_interval is never too short
+          # K8: metric -> trace. Exemplar dots on latency graphs link to their trace.
+          exemplarTraceIdDestinations:
+            - name: trace_id
+              datasourceUid: tempo
+      - name: Tempo               # K8: traces
+        type: tempo
+        uid: tempo
+        url: http://tempo.observability:3200
+        access: proxy
+        jsonData:
+          # trace -> logs: a "Logs for this span" button runs this Loki query for the trace id
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            customQuery: true
+            query: '{namespace=~".+"} | trace_id = "$${__trace.traceId}"'
+          nodeGraph:
+            enabled: true
 
 # K7: dashboards are files in the repo (infra/k8s/observability/dashboards/*.json), shipped as
 # ConfigMaps labelled grafana_dashboard=1; this sidecar container loads them into Grafana within

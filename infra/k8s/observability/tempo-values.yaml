@@ -1,0 +1,27 @@
+# Tempo (K8, D92): the trace store. Chart grafana-community/tempo 3.2.1 (Tempo 3.1, single binary).
+#
+#   helm upgrade --install tempo grafana-community/tempo --version 3.2.1 -n observability \
+#     -f infra/k8s/observability/tempo-values.yaml
+#
+# Same shape as Loki (K6): one pod, files on a 5Gi volume, 7 days. Tempo indexes almost nothing:
+# finding a trace by id is a direct lookup; searching (service, duration, status, attributes) scans
+# recent blocks with TraceQL. That is why it is cheap to keep every span.
+#
+# Spans arrive only from the collector (alloy-traces) over OTLP; apps never talk to Tempo directly.
+tempo:
+  retention: 168h                    # 7 days, like Loki and Prometheus
+  reportingEnabled: false
+  receivers:                         # we use OTLP; the chart's templates need Jaeger kept (unused)
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 768Mi }
+
+persistence:
+  enabled: true                      # survives a restart; on the kind node's disk (local-path)
+  size: 5Gi

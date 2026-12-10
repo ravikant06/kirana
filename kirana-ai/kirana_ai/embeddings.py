@@ -8,6 +8,7 @@ from functools import cache
 
 from google import genai
 from google.genai import types
+from opentelemetry import trace as otel
 
 from kirana_ai import config, trace
 from kirana_ai.errors import UpstreamUnavailable
@@ -37,7 +38,11 @@ def _embed(texts: list[str], task_type: str) -> list[list[float]]:
             trace.kv("batch size", len(batch))
             trace.bullets("input", [f"{t[:100]!r}" for t in batch[:3]])
 
-        with trace.timed() as elapsed:
+        # K8: a span per call (the SDK makes none). An exception marks it ERROR on the way out.
+        with trace.timed() as elapsed, otel.get_tracer("kirana_ai.embeddings").start_as_current_span(
+                f"embed {config.EMBEDDING_MODEL}", kind=otel.SpanKind.CLIENT,
+                attributes={"gen_ai.system": "gemini", "gen_ai.request.model": config.EMBEDDING_MODEL,
+                            "gen_ai.operation.name": "embeddings", "kirana.batch_size": len(batch)}):
             try:
                 response = _client().models.embed_content(
                     model=config.EMBEDDING_MODEL,

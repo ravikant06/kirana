@@ -42,3 +42,6 @@ data:
   # K7: actuator (health probes, /actuator/prometheus) on its own port. The Service and the Gateway
   # only expose 8080, so http://localhost/api/actuator/... is no longer public.
   MANAGEMENT_SERVER_PORT: "8081"
+  # K8: send spans to the collector (Alloy), which forwards them to Tempo. Unset (Mac, compose) =
+  # no exporter. OTLP over HTTP, Spring Boot's default.
+  MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: "http://alloy-traces.observability:4318/v1/traces"

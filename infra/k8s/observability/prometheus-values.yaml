@@ -17,6 +17,11 @@ server:
     scrape_timeout: 10s
     evaluation_interval: 15s      # how often alert rules run (K9)
   retention: 7d                   # same as Loki
+  # K8: keep exemplars: next to a histogram bucket's count, the backend attaches the trace id of
+  # one request that fell in it. Grafana shows them as dots on the latency graph; a dot opens that
+  # request's trace in Tempo. (Only scraped in OpenMetrics format, which Prometheus asks for.)
+  extraArgs:
+    enable-feature: exemplar-storage
   persistentVolume:
     enabled: true
     size: 5Gi

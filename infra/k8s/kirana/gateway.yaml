@@ -54,6 +54,19 @@ spec:
               ports:
                 - port: 80                  # the Gateway listener's port
                   nodePort: 30080
+  # K8: Envoy starts the trace. Each request gets a span here before it reaches any pod, with a
+  # traceparent header added, so the backend's span is its child. Time spent in Envoy, and
+  # requests Envoy answers itself (503: no ready pod), now show up in traces too.
+  telemetry:
+    tracing:
+      samplingRate: 100                       # percent; same as the apps (every trace is kept)
+      provider:
+        type: OpenTelemetry
+        serviceName: envoy-gateway
+        backendRefs:
+          - name: alloy-traces                # the collector, OTLP over gRPC
+            namespace: observability
+            port: 4317
 ---
 # Envoy Gateway reacts to this by creating an Envoy proxy Deployment and a LoadBalancer Service
 # for it (in envoy-gateway-system). The Envoy pods are the data plane: they carry the traffic.

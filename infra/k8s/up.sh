@@ -50,7 +50,7 @@ step "Envoy Gateway $EG_VERSION (Helm)"
 helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version $EG_VERSION \
   -n envoy-gateway-system --create-namespace --wait
 
-step "observability: Loki, Alloy (logs + events), Grafana (K6), before the apps so startup logs are kept"
+step "observability: logs (K6), metrics (K7), traces (K8), before the apps so startup logs and spans are kept"
 O=$K/observability
 helm repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true
 helm repo add grafana-community https://grafana-community.github.io/helm-charts >/dev/null 2>&1 || true
@@ -69,6 +69,10 @@ helm upgrade --install prometheus prometheus-community/prometheus --version 31.0
   -f $O/prometheus-values.yaml --wait --timeout 6m
 helm upgrade --install kafka-exporter prometheus-community/prometheus-kafka-exporter --version 4.2.0 \
   -n observability -f $O/kafka-exporter-values.yaml --wait
+# K8: traces. Tempo stores them; alloy-traces is the collector apps and Envoy send spans to.
+helm upgrade --install tempo grafana-community/tempo --version 3.2.1 -n observability \
+  -f $O/tempo-values.yaml --wait --timeout 6m
+helm upgrade --install alloy-traces grafana/alloy --version 1.16.0 -n observability -f $O/alloy-traces-values.yaml --wait
 for f in $O/dashboards/*.json; do
   kubectl create configmap "dashboard-$(basename "$f" .json)" -n observability --from-file="$f" \
     --dry-run=client -o yaml | kubectl label --local -f - grafana_dashboard=1 -o yaml | kubectl apply -f -

@@ -14,7 +14,11 @@ Unset (on the Mac): plain text, as before.
 Traces: OpenTelemetry's W3C trace context. FastAPI requests continue an incoming `traceparent`
 (or start a trace); httpx calls to Kirana's API send it on, so the backend's lines for a chat's
 tool calls share the chat's trace id; Kafka consumers continue the `traceparent` header the
-backend's relay put on catalog.v1 records. No exporter yet: K8 sends spans to Tempo.
+backend's relay put on catalog.v1 records.
+
+K8: with OTEL_EXPORTER_OTLP_TRACES_ENDPOINT set (in the cluster: the collector, alloy-traces),
+finished spans are sent over OTLP/HTTP in batches and end up in Tempo next to the backend's.
+Unset (Mac, tests): spans are made for the log ids but not sent.
 """
 import json
 import logging
@@ -25,6 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
@@ -79,11 +84,23 @@ def setup(text_format: str = "%(asctime)s %(levelname)s %(name)s: %(message)s") 
         for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
             logging.getLogger(name).handlers[:] = []
             logging.getLogger(name).propagate = True
-        trace.set_tracer_provider(TracerProvider())   # sampled, no exporter (K8)
+        trace.set_tracer_provider(_tracer_provider())
         # Outgoing httpx calls (to Kirana's API) carry traceparent.
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
         HTTPXClientInstrumentor().instrument()
         _done = True
+
+
+def _tracer_provider() -> TracerProvider:
+    """Every span sampled; exported only when the collector's address is set (K8)."""
+    provider = TracerProvider(resource=Resource.create({"service.name": SERVICE}))
+    if os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        # The exporter reads the endpoint from the environment. Batches: sending happens on a
+        # background thread, so a slow collector never slows a chat down.
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+    return provider
 
 
 def instrument_fastapi(app) -> None:

@@ -1,0 +1,57 @@
+# Alloy, traces (K8, D92): the collector between the apps and Tempo.
+#
+#   helm upgrade --install alloy-traces grafana/alloy --version 1.16.0 -n observability \
+#     -f infra/k8s/observability/alloy-traces-values.yaml
+#
+# Apps (backend, kirana-ai, Envoy) send spans here over OTLP, never to Tempo itself:
+#   - they only know "alloy-traces"; the store behind it can change (Tempo, Jaeger, a vendor)
+#     without touching an app,
+#   - it adds Kubernetes facts the app doesn't know (pod, deployment, node), so a slow span can be
+#     tied to the pod that was OOMKilled or the node that was busy,
+#   - it batches, and buffers in memory while Tempo restarts (spans aren't lost on a blip),
+#   - later (K9/K10 or at scale) this is where tail sampling would go: keep errors and slow traces.
+# One replica: a trace's spans arrive from many pods; one collector sees them all.
+controller:
+  type: deployment
+  replicas: 1
+
+alloy:
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
+    limits: { memory: 256Mi }
+  extraPorts:
+    - { name: otlp-grpc, port: 4317, targetPort: 4317, protocol: TCP }
+    - { name: otlp-http, port: 4318, targetPort: 4318, protocol: TCP }
+  configMap:
+    content: |
+      otelcol.receiver.otlp "apps" {
+        grpc { endpoint = "0.0.0.0:4317" }      // Envoy, kirana-ai
+        http { endpoint = "0.0.0.0:4318" }      // backend (Spring Boot's default transport)
+        output { traces = [otelcol.processor.memory_limiter.default.input] }
+      }
+
+      // Refuse new spans (the app retries) before Alloy itself runs out of memory.
+      otelcol.processor.memory_limiter "default" {
+        check_interval = "1s"
+        limit          = "200MiB"
+        output { traces = [otelcol.processor.k8sattributes.default.input] }
+      }
+
+      // Looks up the sender's pod by its IP in the Kubernetes API and adds these resource attributes.
+      otelcol.processor.k8sattributes "default" {
+        extract {
+          metadata = ["k8s.namespace.name", "k8s.pod.name", "k8s.deployment.name", "k8s.node.name"]
+        }
+        output { traces = [otelcol.processor.batch.default.input] }
+      }
+
+      otelcol.processor.batch "default" {
+        output { traces = [otelcol.exporter.otlp.tempo.input] }
+      }
+
+      otelcol.exporter.otlp "tempo" {
+        client {
+          endpoint = "tempo.observability:4317"
+          tls { insecure = true }               // plain gRPC inside the cluster
+        }
+      }

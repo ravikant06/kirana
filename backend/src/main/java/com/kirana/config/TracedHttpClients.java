@@ -3,7 +3,11 @@ package com.kirana.config;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 
+import io.micrometer.common.KeyValue;
+import io.micrometer.common.KeyValues;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.java11.instrument.binder.jdk.DefaultHttpClientObservationConvention;
+import io.micrometer.java11.instrument.binder.jdk.HttpClientContext;
 import io.micrometer.java11.instrument.binder.jdk.MicrometerHttpClient;
 import io.micrometer.observation.ObservationRegistry;
 import org.springframework.stereotype.Component;
@@ -33,7 +37,31 @@ public class TracedHttpClients {
         return MicrometerHttpClient.instrumentationBuilder(client, meters)
                 .observationRegistry(observations)
                 .uriMapper(TracedHttpClients::uriTemplate)
+                .customObservationConvention(new NamedByHost())
                 .build();
+    }
+
+    /**
+     * The library names every span "HTTP POST" and records only the path, so a slow call to the
+     * payment gateway and one to the warehouse looked alike (found in the K8 slow-payment drill).
+     * Adds the host: span "HTTP POST payment-mock", attribute and metric tag server.address.
+     */
+    static class NamedByHost extends DefaultHttpClientObservationConvention {
+        @Override
+        public KeyValues getLowCardinalityKeyValues(HttpClientContext context) {
+            return super.getLowCardinalityKeyValues(context).and(KeyValue.of("server.address", host(context)));
+        }
+
+        @Override
+        public String getContextualName(HttpClientContext context) {
+            return super.getContextualName(context) + " " + host(context);
+        }
+
+        private static String host(HttpClientContext context) {
+            HttpRequest request = context.getResponse() != null ? context.getResponse().request()
+                    : context.getCarrier() != null ? context.getCarrier().build() : null;
+            return request == null || request.uri().getHost() == null ? "unknown" : request.uri().getHost();
+        }
     }
 
     /**

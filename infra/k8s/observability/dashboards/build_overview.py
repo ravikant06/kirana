@@ -14,10 +14,11 @@ RATE = "$__rate_interval"
 APP = 'application="kirana-backend", uri!~"/actuator.*"'
 
 
-def ts(title, exprs, unit="short", w=12, h=8, desc="", stack=False):
-    """A time series panel; exprs = [(PromQL, legend)]."""
+def ts(title, exprs, unit="short", w=12, h=8, desc="", stack=False, exemplars=False):
+    """A time series panel; exprs = [(PromQL, legend)]. exemplars: dots linking to traces (K8)."""
     return {"type": "timeseries", "title": title, "description": desc, "w": w, "h": h,
-            "targets": [{"expr": e, "legendFormat": l, "refId": chr(65 + i)} for i, (e, l) in enumerate(exprs)],
+            "targets": [{"expr": e, "legendFormat": l, "refId": chr(65 + i), "exemplar": exemplars}
+                        for i, (e, l) in enumerate(exprs)],
             "fieldConfig": {"defaults": {"unit": unit, "custom": {"stacking": {"mode": "normal" if stack else "none"},
                                                                     "fillOpacity": 10}},
                             "overrides": []}}
@@ -54,7 +55,8 @@ PANELS = [
        desc="4xx are usually the caller's problem (validation, auth, 409 conflicts); 5xx are ours."),
     ts("p95 latency by endpoint", [(f'histogram_quantile(0.95, sum by (le, uri) '
                                     f'(rate(http_server_requests_seconds_bucket{{{APP}}}[{RATE}])))', "{{uri}}")], "s",
-       desc="Computed from the histogram buckets of all pods together (a per-pod p95 can't be averaged)."),
+       desc="Computed from the histogram buckets of all pods together (a per-pod p95 can't be averaged). "
+            "Dots are exemplars: one real request each; click one to open its trace in Tempo.", exemplars=True),
     ts("Front door (Envoy) responses by class", [('sum by (envoy_cluster_name, envoy_response_code_class) '
                                                    f'(rate(envoy_cluster_upstream_rq_xx{{envoy_cluster_name=~"httproute/kirana/.*"}}[{RATE}]))',
                                                    "{{envoy_cluster_name}} {{envoy_response_code_class}}xx")], "reqps",

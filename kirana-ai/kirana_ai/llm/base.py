@@ -18,6 +18,9 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from typing import ClassVar
 
+from opentelemetry import trace as otel
+from opentelemetry.trace import SpanKind, Status, StatusCode
+
 from kirana_ai import trace
 from kirana_ai.llm.types import CallRecord, LLMError, LLMResponse, Message, Role, TextDelta, ToolSpec
 
@@ -149,6 +152,7 @@ class LLMAdapter(ABC):
         yield reply
 
     def _notify(self, record: CallRecord) -> None:
+        _record_span(record)
         # Observability must never break the thing it observes: a listener that
         # fails is logged, and the chat carries on.
         for listener in self._listeners:
@@ -301,3 +305,31 @@ def context_breakdown(messages: Sequence[Message], tools: Sequence[ToolSpec], sy
     total = sum(chars.values()) or 1
     scale = input_tokens / total if input_tokens else 0.25
     return {block: round(n * scale) for block, n in chars.items() if n}
+
+
+def _record_span(record: CallRecord) -> None:
+    """
+    K8: one OpenTelemetry span per LLM call, a child of the current request's span, so a trace
+    shows where a slow chat spent its time (the provider SDKs make no spans of their own).
+
+    Recorded once the call is over, back-dated by its latency: a streamed call is a generator,
+    and a span kept open across its yields would be "current" for unrelated code in between.
+    Attribute names follow OpenTelemetry's GenAI conventions (gen_ai.*).
+    """
+    try:
+        end = time.time_ns()
+        span = otel.get_tracer("kirana_ai.llm").start_span(
+            f"llm {record.provider} {record.model}", kind=SpanKind.CLIENT,
+            start_time=end - record.latency_ms * 1_000_000,
+            attributes={"gen_ai.system": record.provider, "gen_ai.request.model": record.model})
+        if record.usage is not None:
+            if record.usage.input_tokens is not None:
+                span.set_attribute("gen_ai.usage.input_tokens", record.usage.input_tokens)
+            if record.usage.output_tokens is not None:
+                span.set_attribute("gen_ai.usage.output_tokens", record.usage.output_tokens)
+        if not record.ok:
+            span.set_status(Status(StatusCode.ERROR, record.error))
+            span.set_attribute("error.type", "LLMError")
+        span.end(end_time=end)
+    except Exception:
+        log.exception("LLM span failed")
