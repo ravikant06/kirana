@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.kirana.config.FulfilmentProperties;
+import com.kirana.config.TracedHttpClients;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -31,10 +32,10 @@ public class WarehouseClient {
     private final HttpClient http;
     private final JsonMapper json;
 
-    public WarehouseClient(FulfilmentProperties props, JsonMapper json) {
+    public WarehouseClient(FulfilmentProperties props, JsonMapper json, TracedHttpClients traced) {
         this.props = props;
         this.json = json;
-        this.http = HttpClient.newBuilder().connectTimeout(props.connectTimeout()).build();
+        this.http = traced.wrap(HttpClient.newBuilder().connectTimeout(props.connectTimeout()).build());
     }
 
     public Shipment ship(long orderId, List<Line> lines) {

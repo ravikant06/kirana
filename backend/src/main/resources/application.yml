@@ -227,17 +227,36 @@ management:
       probes:
         enabled: true
   # K5: a trace id for every request, scheduled job run and Kafka record (OpenTelemetry, W3C).
-  # Sampling 1.0: every trace is recorded. There is no exporter on the classpath yet, so spans go
-  # nowhere (K8 adds Tempo and revisits the rate); today the ids are for correlating log lines.
+  # Sampling 1.0: every trace is recorded. Fine at our volume (a few hundred requests a minute);
+  # at real scale you'd keep a share, or let the collector keep errors and slow ones (tail sampling).
   # Don't set tracing.export.enabled=false: Boot then also drops trace PROPAGATION (headers), found
   # by TracePropagationIntegrationTest.
   tracing:
     sampling:
       probability: 1.0
+  # K8: finished spans are sent in batches (every 5 s or 512 spans) over OTLP/HTTP to the
+  # collector, Alloy (alloy-traces), which forwards them to Tempo. The address,
+  # management.opentelemetry.tracing.export.otlp.endpoint, is set only in the cluster
+  # (MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT in backend-config). Not here, not even
+  # empty: an empty value still creates the exporter, which then refuses to start. Unset = no
+  # exporter, so on the Mac and in compose spans are made (for log ids) but not sent.
+  opentelemetry:
+    resource-attributes:
+      service.name: kirana-backend      # the name traces are found by, = service.name in the logs
   logging:
     export:
       otlp:
         enabled: false        # logs go to stdout, collected by Alloy (K6), not pushed over OTLP
+
+# K8: SQL statements as spans (datasource-micrometer). One span per statement with its SQL text
+# (no parameter values: they can be personal data) and one per connection borrowed from Hikari,
+# so "waited 2 s for a connection" and "the query took 2 s" look different in a trace.
+# TracingConfig drops SQL that runs outside any request, job or message.
+jdbc:
+  includes: connection,query          # not fetch: a span per ResultSet read is noise
+  opentelemetry:
+    metrics:
+      enabled: false                  # spans only; DB metrics come from Hikari (K7)
 
 logging:
   # K5: in the cluster and compose, console lines are JSON in Elastic Common Schema (ECS): set by

@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.kirana.config.PaymentProperties;
+import com.kirana.config.TracedHttpClients;
 import com.kirana.exception.InvalidFieldException;
 import com.kirana.resilience.Resilience;
 import org.springframework.stereotype.Component;
@@ -17,11 +18,11 @@ public class PaymentGateways {
     private final Map<String, PaymentGateway> byId = new LinkedHashMap<>();
     private final String defaultId;
 
-    public PaymentGateways(PaymentProperties props, JsonMapper json, Resilience resilience) {
+    public PaymentGateways(PaymentProperties props, JsonMapper json, Resilience resilience, TracedHttpClients traced) {
         register(new ResilientPaymentGateway(
-                new RazorpayStyleGateway("mock", "Kirana test gateway", props.mock(), props.http(), json), resilience));
+                new RazorpayStyleGateway("mock", "Kirana test gateway", props.mock(), props.http(), json, traced), resilience));
         register(new ResilientPaymentGateway(
-                new RazorpayStyleGateway("razorpay", "Razorpay (test mode)", props.razorpay(), props.http(), json), resilience));
+                new RazorpayStyleGateway("razorpay", "Razorpay (test mode)", props.razorpay(), props.http(), json, traced), resilience));
         this.defaultId = props.defaultProvider();
     }
 

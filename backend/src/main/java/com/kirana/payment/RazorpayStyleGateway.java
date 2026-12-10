@@ -15,6 +15,7 @@ import java.util.HexFormat;
 import java.util.Map;
 
 import com.kirana.config.PaymentProperties;
+import com.kirana.config.TracedHttpClients;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import tools.jackson.databind.JsonNode;
@@ -40,13 +41,13 @@ public class RazorpayStyleGateway implements PaymentGateway {
     private final JsonMapper json;
 
     public RazorpayStyleGateway(String id, String label, PaymentProperties.Gateway config,
-                                PaymentProperties.Http timeouts, JsonMapper json) {
+                                PaymentProperties.Http timeouts, JsonMapper json, TracedHttpClients traced) {
         this.id = id;
         this.label = label;
         this.config = config;
         this.readTimeout = timeouts.readTimeout();
         this.json = json;
-        this.http = HttpClient.newBuilder().connectTimeout(timeouts.connectTimeout()).build();
+        this.http = traced.wrap(HttpClient.newBuilder().connectTimeout(timeouts.connectTimeout()).build());
     }
 
     @Override

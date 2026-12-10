@@ -111,7 +111,7 @@
 
         <!-- K5: OpenTelemetry trace context through Micrometer Tracing. Every request, scheduled
              job and Kafka record gets a W3C trace id (traceparent), in the log context (MDC) and
-             in outgoing HTTP and Kafka headers. No exporter yet: K8 adds sending spans to Tempo. -->
+             in outgoing HTTP and Kafka headers. K8 exports them (below). -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-micrometer-tracing-opentelemetry</artifactId>
@@ -120,6 +120,25 @@
             <!-- Micrometer's Tracer API implemented by OpenTelemetry (the module above configures it) -->
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-tracing-bridge-otel</artifactId>
+        </dependency>
+        <!-- K8: sends finished spans over OTLP (HTTP) to the collector (Alloy), which passes them
+             to Tempo. Without it the spans above are created and thrown away. -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+        </dependency>
+        <!-- K8: one span per SQL statement (and per connection borrow), by wrapping the DataSource.
+             2.2.x is the line built for Spring Boot 4.0 (2.3 needs 4.1). -->
+        <dependency>
+            <groupId>net.ttddyy.observation</groupId>
+            <artifactId>datasource-micrometer-spring-boot</artifactId>
+            <version>2.2.1</version>
+        </dependency>
+        <!-- K8: an observed wrapper for java.net.http.HttpClient (payment gateway, warehouse):
+             a span per call, and the traceparent header sent, so the trace continues in the mocks. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-java11</artifactId>
         </dependency>
         <!-- K7: /actuator/prometheus, every Micrometer metric in Prometheus' text format -->
         <dependency>
