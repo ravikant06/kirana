@@ -59,7 +59,7 @@ simple and commented; the production quality comes from the practices, not from 
 |---|---|---|---|
 | **R0. Foundations** | project skeleton (layout below), uv, lint, types, pre-commit, CI workflow, settings, JSON logging, OpenTelemetry setup, Dockerfile, `rca` namespace + read-only RBAC, Postgres schema `rca` | production Python project setup | CI green on a small but real skeleton; the image runs in kind |
 | **R1. Tools + agent + CLI** | tools package with local adapters; LangGraph agent with a structured, cited report; parallel tool calls, context management, verifier (rule checks), prompt and tool-result caching; budgets; Postgres checkpointer; investigation service; CLI; tracing (trace_steps callback, OTel, LangSmith) | tool design, graphs, state, routing, tool calling, structured output, streaming, short-term memory | the agent finds the root cause of 3 lab incidents from the CLI, with cited evidence; graph tests pass with a fake LLM |
-| R2. Evals | eval runner over the 15 incidents, live and from recorded outputs (CI); scorers: rules from the answer keys + LLM-as-judge with a rubric, the judge checked against hand grades; cost and time per run; model comparison; feedback command; measure the verifier, caching and model routing | datasets, judges, regressions, eval-driven development | a score per model; CI fails when a change lowers it |
+| R2. Evals | eval runner over the 15 incidents, live and from recorded outputs (CI); scorers: rules from the answer keys + LLM-as-judge with a rubric, the judge checked against hand grades; cost and time per run; model comparison; feedback command; measure the verifier and caching | datasets, judges, regressions, eval-driven development | a score per model; CI fails when a change lowers it |
 | R3. MCP server | the same tools for Claude Code (streamable HTTP); runbooks as resources; an "investigate" prompt | MCP tools, resources, prompts, transports | Claude Code investigates an incident with them |
 | R4. RAG | ingestion pipeline (incremental, idempotent, versioned documents) for runbooks, architecture docs, past reports; chunking, embeddings, hybrid search, reranking, metadata filters, citations; retrieval evals (recall@k, MRR) on labelled questions | production RAG | retrieval metrics reported; R2's score shows whether RAG helps |
 | R5. Long-term memory, approvals, API | past investigations summarised into memory; HTTP API (start / get / stream / cancel) with a worker; proposed fixes stored, approved by a person, run once, audited | long-term memory, human-in-the-loop, web/worker split | an approved rollback, audited; an investigation survives an API restart |
@@ -96,7 +96,7 @@ R1 agent details:
   MCP and Slack later; every investigation is a row with status, report, tokens, cost, prompt version.
 - The graph's state and nodes are designed with Ravi at the start of R1, before code.
 
-## AI engineering features: build, experiment, reject
+## AI engineering features: build or reject
 
 Each one judged against what this agent needs, not added for the list (decided with Ravi 2026-12-12).
 
@@ -108,8 +108,8 @@ Each one judged against what this agent needs, not added for the list (decided w
 | **Build** | Provider prompt caching | the same system prompt and tool list are sent on every loop step | R1, measured in R2 |
 | **Build** | Tool-result cache per investigation | models repeat calls; a cache fixes looping properly instead of a prompt rule | R1 |
 | **Build** | Feedback | `rca feedback <id> up/down "comment"`: stored in Postgres and sent to LangSmith; runs marked down become candidate eval cases. Slack buttons in R6 | R2, R6 |
-| **Experiment** | Model routing (cheap model for summaries, strong for reasoning) | pays at volume, ours is small: one comparison in R2, kept only if it wins on cost at equal accuracy | R2 |
 | **Reject** | Multi-agent sub-investigations | our incidents have one cause and hypotheses depend on each other; one agent with ~15 tool calls handles it; sub-agents re-read context (cost, coordination). Would be justified with many independent expensive checks, several clusters, or investigations longer than one context | — |
+| **Reject** | Model routing (cheap model for summaries, strong for reasoning) | pays off at high volume; ours is a few investigations a day, so cost is dominated by nothing worth routing. The answer if asked: the model is per-node configuration, so routing is a setting once volume justifies it | — |
 | **Reject** | Semantic cache | RCA answers depend on live state: yesterday's answer to "why is checkout failing?" is wrong today | — |
 | **Reject** | Prompt canary / A-B rollout | one user, nothing to split; the R2 eval gate does the job before release | — |
 | **Out of scope** | Fine-tuning | the knowledge changes daily (incidents, deploys, runbooks): RAG and memory, not weights | — |
