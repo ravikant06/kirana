@@ -55,6 +55,9 @@ simple and commented; the production quality comes from the practices, not from 
 
 ## Phases
 
+Each phase gets its own plan, `docs/phases/R<n>.md` (goal, done-when, what gets built, decisions,
+tests, how to run it), written and confirmed by Ravi before any code.
+
 | Phase | Build | Learn | Done when |
 |---|---|---|---|
 | **R0. Foundations** | project skeleton (layout below), uv, lint, types, pre-commit, CI workflow, settings, JSON logging, OpenTelemetry setup, Dockerfile, `rca` namespace + read-only RBAC, Postgres schema `rca` | production Python project setup | CI green on a small but real skeleton; the image runs in kind |
