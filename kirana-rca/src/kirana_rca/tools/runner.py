@@ -63,18 +63,18 @@ def run_tool(spec: ToolSpec, ctx: ToolContext, raw_args: dict[str, Any]) -> Tool
     try:
         result = spec.fn(ctx, args)
     except (SourceError, ValueError, FileNotFoundError) as e:
-        result = ToolResult.failed(spec.name, str(e))
+        result = ToolResult.failed(spec.name, short_error(e))
     except Exception as e:
         log.exception("tool crashed", extra={"tool": spec.name})
-        result = ToolResult.failed(spec.name, f"{type(e).__name__}: {e}")
+        result = ToolResult.failed(spec.name, f"{type(e).__name__}: {short_error(e)}")
 
-    # 3. Redact every string in the result.
+    # 3. Redact every string in the result, the error text included.
     result = ToolResult(
         tool=result.tool,
         summary=redact(result.summary),
         data=redact(result.data),
         notes=redact(result.notes),
-        error=result.error,
+        error=redact(result.error) if result.error else None,
     )
     # 4. Keep it under the size limit.
     result = fit(result, ctx.max_chars)
@@ -96,34 +96,72 @@ def _finish(spec: ToolSpec, result: ToolResult, started: float) -> ToolResult:
     return result
 
 
+def short_error(e: BaseException) -> str:
+    """Make an exception's text fit for the model.
+
+    Input:  an exception (a Kubernetes API error's text can hold full HTTP headers and body).
+    Output: its first line, at most 300 characters.
+    """
+    text = str(e).strip()
+    first = text.splitlines()[0] if text else type(e).__name__
+    return first[:300]
+
+
 def fit(result: ToolResult, max_chars: int) -> ToolResult:
-    """Shrink a result until it fits in max_chars.
+    """Shrink a result until it fits in max_chars. Guaranteed: the result is never bigger.
 
     Input:  a result, the limit in characters.
-    Output: the result, with the longest lists in `data` halved (and long strings cut) until it
-            fits; each cut is recorded in `notes` so the model knows something was left out.
+    Output: the result, shrunk in three steps until it fits; every cut is noted so the model
+            knows something was left out:
+            1. halve the longest top-level lists (keeps the first, most important, items),
+            2. cut long top-level strings,
+            3. last resort (big nested data, e.g. a whole Kubernetes object): the data as JSON
+               text, cut until everything fits.
+    Size is always measured on what the model receives: summary + data + notes, notes included.
     """
-    data = json.loads(json.dumps(result.data, default=str))  # a deep copy we can shrink
-    notes = list(result.notes)
+    data: Any = json.loads(json.dumps(result.data, default=str))  # a deep copy we can shrink
+    original_counts: dict[str, int] = {}  # list key -> items before cutting (one note each)
+    extra_notes: list[str] = []  # notes from steps 2 and 3
+
+    def notes() -> list[str]:
+        """The notes as they stand: the tool's own, one per cut list, then the other cuts."""
+        cut_lists = [
+            f"{count - len(data[key])} of {count} items in '{key}' not shown"
+            for key, count in original_counts.items()
+        ]
+        return list(result.notes) + cut_lists + extra_notes
 
     def size() -> int:
-        return len(json.dumps({"summary": result.summary, "data": data, "notes": notes}, default=str))
+        """The result's size as the model would receive it."""
+        return len(json.dumps({"summary": result.summary, "data": data, "notes": notes()}, default=str))
 
-    # Halve the longest top-level list until it fits, or no list has more than one item.
+    # 1. Halve the longest top-level list until it fits, or no list has more than one item.
     while size() > max_chars:
         lists = [(k, v) for k, v in data.items() if isinstance(v, list) and len(v) > 1]
         if not lists:
             break
         key, items = max(lists, key=lambda kv: len(json.dumps(kv[1], default=str)))
-        keep = len(items) // 2
-        notes.append(f"{len(items) - keep} more items in '{key}' not shown")
-        data[key] = items[:keep]
+        original_counts.setdefault(key, len(items))
+        data[key] = items[: len(items) // 2]
 
-    # Still too big (one huge string, e.g. a diff): cut long strings.
+    # 2. Still too big (one huge string, e.g. a diff): cut long top-level strings.
     if size() > max_chars:
         for key, value in data.items():
             if isinstance(value, str) and len(value) > max_chars // 4:
                 data[key] = value[: max_chars // 4] + " …[cut]"
-                notes.append(f"'{key}' cut to {max_chars // 4} characters")
+                extra_notes.append(f"'{key}' cut to {max_chars // 4} characters")
 
-    return ToolResult(tool=result.tool, summary=result.summary, data=data, notes=notes, error=result.error)
+    # 3. Last resort: nested data steps 1-2 can't shrink. Keep it as JSON text, cut until it fits
+    #    (stored inside a string its quotes get escaped, so measure, don't estimate).
+    if size() > max_chars:
+        text = json.dumps(data, default=str)
+        room = max_chars
+        extra_notes.append(f"data was {len(text)} characters; cut to fit")
+        data = {"truncated_json": text[:room] + " …[cut]"}
+        while size() > max_chars and room > 0:
+            room = int(room * 0.8)
+            data = {"truncated_json": text[:room] + " …[cut]"}
+        if size() > max_chars:  # even empty data is too big: only the summary and notes remain
+            data = {}
+
+    return ToolResult(tool=result.tool, summary=result.summary, data=data, notes=notes(), error=result.error)

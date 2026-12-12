@@ -7,9 +7,9 @@ last 14:31)" tells the model more, in fewer tokens, than 412 copies of the line.
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from kirana_rca.tools.common import hhmm, message_pattern, service_entry, window
+from kirana_rca.tools.common import WindowArgs, hhmm, message_pattern, service_entry, window
 from kirana_rca.tools.context import ToolContext
 from kirana_rca.tools.models import ToolResult
 from kirana_rca.tools.sources.base import LogLine
@@ -21,7 +21,7 @@ _SHOW_GROUPS = 15
 # --- search_logs ------------------------------------------------------------------------------
 
 
-class SearchLogsInput(BaseModel):
+class SearchLogsInput(WindowArgs):
     service: str | None = Field(
         None, description="A catalog service name; its log selector is used. Omit to search all namespaces."
     )
@@ -30,9 +30,6 @@ class SearchLogsInput(BaseModel):
     )
     contains: str | None = Field(
         None, description="Text the line must contain (case-sensitive), e.g. 'timed out' or an order id."
-    )
-    minutes_back: int | None = Field(
-        None, ge=1, le=10080, description="Look back this many minutes. Default: the investigation's window."
     )
 
 
@@ -43,7 +40,7 @@ def search_logs(ctx: ToolContext, args: SearchLogsInput) -> ToolResult:
     Output: ToolResult: message groups with count, level, first / last seen, pods, one example;
             sorted by count. The summary names the biggest groups.
     """
-    w = window(ctx, args.minutes_back)
+    w = window(ctx, args)
     logql = _build_logql(ctx, args)
     lines = ctx.logs.query(logql, w.start, w.end, _READ_LINES)
 
@@ -158,7 +155,7 @@ def _message(raw: str) -> tuple[str, str]:
 # --- get_events -------------------------------------------------------------------------------
 
 
-class GetEventsInput(BaseModel):
+class GetEventsInput(WindowArgs):
     object_name: str | None = Field(
         None, description="Only events about objects whose name contains this, e.g. 'backend-worker'."
     )
@@ -166,9 +163,6 @@ class GetEventsInput(BaseModel):
         None, description="Only this reason, e.g. 'BackOff', 'Killing', 'ScalingReplicaSet', 'Unhealthy'."
     )
     warnings_only: bool = Field(False, description="Only events of type Warning.")
-    minutes_back: int | None = Field(
-        None, ge=1, le=10080, description="Look back this many minutes. Default: the investigation's window."
-    )
 
 
 def get_events(ctx: ToolContext, args: GetEventsInput) -> ToolResult:
@@ -177,10 +171,16 @@ def get_events(ctx: ToolContext, args: GetEventsInput) -> ToolResult:
     Input:  ctx, args (object name, reason, warnings only, window).
     Output: ToolResult: events grouped by (reason, object, message) with count and first / last seen.
     """
-    w = window(ctx, args.minutes_back)
+    w = window(ctx, args)
     query = '{job="kubernetes-events", namespace=~"' + "|".join(ctx.namespaces) + '"}'
+    # Filter in Loki, so a rare event isn't lost among the newest 1000 lines. Event lines are
+    # compact JSON ('"reason":"BackOff"'); the checks after parsing below stay as a safety net.
     if args.object_name:
         query += " |= " + json.dumps(args.object_name)
+    if args.reason:
+        query += " |= " + json.dumps(f'"reason":"{args.reason}"')
+    if args.warnings_only:
+        query += " |= " + json.dumps('"type":"Warning"')
     lines = ctx.logs.query(query, w.start, w.end, _READ_LINES)
 
     # Each line is one event as JSON: reason, kind, name, msg, type.

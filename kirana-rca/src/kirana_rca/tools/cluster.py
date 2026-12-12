@@ -1,16 +1,19 @@
 """Tools that read Kubernetes state: get_workloads, get_changes, get_resource."""
 
 import json
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from kirana_rca.tools.common import hhmm, in_window, parse_k8s_time, service_entry, window
+from kirana_rca.tools.common import WindowArgs, hhmm, in_window, parse_k8s_time, service_entry, window
 from kirana_rca.tools.context import ToolContext
 from kirana_rca.tools.models import ToolResult
 from kirana_rca.tools.sources.kubernetes import SUPPORTED_KINDS
 
 CHANGE_CAUSE = "kubernetes.io/change-cause"
+# "Scaled up replica set backend-web-6df65fb98c from 0 to 2"
+_SCALE_STEP = re.compile(r"Scaled (?P<dir>up|down) replica set (?P<rs>\S+) from (?P<from>\d+) to (?P<to>\d+)")
 REVISION = "deployment.kubernetes.io/revision"
 
 # --- get_workloads ----------------------------------------------------------------------------
@@ -157,29 +160,36 @@ def _pod_row(p: dict[str, Any]) -> dict[str, Any]:
 # --- get_changes ------------------------------------------------------------------------------
 
 
-class GetChangesInput(BaseModel):
-    minutes_back: int | None = Field(
-        None, ge=1, le=10080, description="Look back this many minutes. Default: the investigation's window."
-    )
+class GetChangesInput(WindowArgs):
+    """Only the window (start/end, minutes_back, or the investigation's)."""
 
 
 def get_changes(ctx: ToolContext, args: GetChangesInput) -> ToolResult:
     """What changed recently: the first question of every RCA.
 
-    Input:  ctx, args.minutes_back.
+    Input:  ctx, args (the window: start/end, minutes_back, or the investigation's).
     Output: ToolResult: a timeline (oldest first) of rollouts (revision, image, change-cause),
             scaling (from Kubernetes events), ConfigMap edits and new Jobs, in ctx.namespaces.
     """
-    w = window(ctx, args.minutes_back)
+    w = window(ctx, args)
     changes: list[dict[str, Any]] = []
+
+    replica_sets: dict[str, dict[str, Any]] = {}  # "ns/name" -> revision, images, change-cause
+    new_replica_sets: set[str] = set()  # created in the window: their scaling is part of a rollout
 
     for namespace in ctx.namespaces:
         # Rollouts: a new ReplicaSet is created for every new pod template (image, env, limits...).
         for rs in ctx.cluster.list("ReplicaSet", namespace):
-            created = parse_k8s_time(rs["metadata"].get("creationTimestamp"))
+            meta = rs["metadata"]
+            replica_sets[f"{namespace}/{meta['name']}"] = {
+                "revision": meta.get("annotations", {}).get(REVISION, "?"),
+                "images": [c["image"] for c in rs["spec"]["template"]["spec"].get("containers", [])],
+                "change_cause": meta.get("annotations", {}).get(CHANGE_CAUSE, ""),
+            }
+            created = parse_k8s_time(meta.get("creationTimestamp"))
             if not in_window(created, w):
                 continue
-            meta = rs["metadata"]
+            new_replica_sets.add(f"{namespace}/{meta['name']}")
             owner = next(
                 (o["name"] for o in meta.get("ownerReferences", []) if o["kind"] == "Deployment"),
                 meta["name"],
@@ -230,18 +240,39 @@ def get_changes(ctx: ToolContext, args: GetChangesInput) -> ToolResult:
                     }
                 )
 
-    # Scaling: from Kubernetes events (scale changes don't create objects we can list).
+    # Scaling and rollbacks, from Kubernetes events (they create no object we could list):
+    # - a scale step of a ReplicaSet created in the window is part of that rollout: skipped;
+    # - an OLD ReplicaSet scaled up from 0 is a rollback (`rollout undo` re-activates it);
+    # - anything else is plain scaling (`kubectl scale`, or a rollout's old side scaling down).
     query = '{job="kubernetes-events", namespace=~"' + "|".join(ctx.namespaces) + '"} |= "ScalingReplicaSet"'
     for line in ctx.logs.query(query, w.start, w.end, 200):
         try:
             event = json.loads(line.line)
         except json.JSONDecodeError:
             continue
+        namespace = line.labels.get("namespace", "")
+        step = _SCALE_STEP.search(event.get("msg", ""))
+        rs_key = f"{namespace}/{step.group('rs')}" if step else ""
+
+        if rs_key in new_replica_sets:
+            continue  # one step of a rollout already listed above
+        if step and step.group("dir") == "up" and step.group("from") == "0" and rs_key in replica_sets:
+            old_rs = replica_sets[rs_key]
+            changes.append(
+                {
+                    "time": line.time,
+                    "kind": "rollback",
+                    "object": f"{namespace}/{event.get('name', '')}",
+                    "detail": f"re-activated an earlier ReplicaSet: revision {old_rs['revision']}, image {', '.join(old_rs['images'])}",
+                    "change_cause": old_rs["change_cause"],
+                }
+            )
+            continue
         changes.append(
             {
                 "time": line.time,
                 "kind": "scaling",
-                "object": f"{line.labels.get('namespace', '')}/{event.get('name', '')}",
+                "object": f"{namespace}/{event.get('name', '')}",
                 "detail": event.get("msg", ""),
                 "change_cause": "",
             }

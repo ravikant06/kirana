@@ -3,6 +3,7 @@
 All of them refuse the paths that hold the incident lab's answers (common.DENYLIST).
 """
 
+import posixpath
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -12,9 +13,22 @@ from kirana_rca.tools.context import ToolContext
 from kirana_rca.tools.models import ToolResult
 
 
+def normalize_path(path: str) -> str:
+    """Input: a repo path as given ("./docs/../infra/x", "/infra/x"). Output: its plain form ("infra/x")."""
+    return posixpath.normpath(path.strip()).lstrip("/")
+
+
 def _denied(path: str) -> bool:
-    """Input: a repo path. Output: True if the agent may not read it (eval hygiene)."""
-    return any(path.startswith(prefix) or path == prefix.rstrip("/") for prefix in DENYLIST)
+    """May the agent NOT read this path? (eval hygiene)
+
+    Input:  a repo path, in any spelling.
+    Output: True for the answer paths, and for anything outside the repository ("../x").
+            The path is normalized first, so "./infra/..." or "docs/../infra/..." can't slip past.
+    """
+    clean = normalize_path(path)
+    if clean == ".." or clean.startswith("../"):
+        return True
+    return any(clean.startswith(prefix) or clean == prefix.rstrip("/") for prefix in DENYLIST)
 
 
 def _sha(value: str) -> str:
@@ -152,11 +166,17 @@ def read_file(ctx: ToolContext, args: ReadFileInput) -> ToolResult:
     if _denied(args.path):
         return ToolResult.failed("read_file", f"{args.path} is not readable by the agent")
     ref = args.ref or ctx.knowledge_ref
-    text = ctx.code.read_file(args.path, ref)
+    path = normalize_path(args.path)
+    text = ctx.code.read_file(path, ref)
     if text is None:
-        return ToolResult(tool="read_file", summary=f"{args.path} not found at {ref}", data={})
+        return ToolResult(tool="read_file", summary=f"{path} not found at {ref}", data={})
 
     lines = text.splitlines()
+    notes: list[str] = []
+    # A line number past the end (a stale stack trace?): show the end of the file and say so.
+    if args.around_line and args.around_line > len(lines):
+        notes.append(f"line {args.around_line} is past the end: the file has {len(lines)} lines")
+        args = args.model_copy(update={"around_line": len(lines)})
     # Choose the slice to show: 20 lines either side of a given line, or the first 80 lines.
     if args.around_line:
         start, end = max(args.around_line - 20, 1), min(args.around_line + 20, len(lines))
@@ -164,10 +184,11 @@ def read_file(ctx: ToolContext, args: ReadFileInput) -> ToolResult:
         start, end = 1, min(80, len(lines))
     shown = [f"{n:>5}  {lines[n - 1]}" for n in range(start, end + 1)]
 
-    notes = [] if (start == 1 and end == len(lines)) else [f"showing lines {start}-{end} of {len(lines)}"]
+    if not (start == 1 and end == len(lines)):
+        notes.append(f"showing lines {start}-{end} of {len(lines)}")
     return ToolResult(
         tool="read_file",
-        summary=f"{args.path}@{ref[:12]}: {len(lines)} lines",
-        data={"path": args.path, "ref": ref, "lines": shown},
+        summary=f"{path}@{ref[:12]}: {len(lines)} lines",
+        data={"path": path, "ref": ref, "lines": shown},
         notes=notes,
     )

@@ -16,12 +16,19 @@ class SourceError(Exception):
     """
 
 
-def get_json(client: httpx.Client, url: str, params: dict[str, Any] | None = None, source: str = "") -> Any:
+def get_json(
+    client: httpx.Client,
+    url: str,
+    params: dict[str, Any] | None = None,
+    source: str = "",
+    not_found_is_none: bool = False,
+) -> Any:
     """GET a URL and return its JSON body.
 
-    Input:  client (base URL, auth, timeout set), url (path or full URL), params, source name for logs.
-    Output: the decoded JSON.
-    Raises: SourceError on a network error or a non-2xx answer.
+    Input:  client (base URL, auth, timeout set), url (path or full URL), params, source name for
+            logs, not_found_is_none (True: a 404 returns None instead of raising).
+    Output: the decoded JSON (or None on a 404 when allowed).
+    Raises: SourceError on a network error or another non-2xx answer.
     """
     started = time.monotonic()
     try:
@@ -33,6 +40,8 @@ def get_json(client: httpx.Client, url: str, params: dict[str, Any] | None = Non
         "source call", extra={"source": source, "status": response.status_code, "duration_ms": duration_ms}
     )
 
+    if response.status_code == 404 and not_found_is_none:
+        return None
     if response.status_code >= 400:
         # Keep the first line of the body: usually the reason (a query syntax error, a 404).
         body = response.text.strip().splitlines()[0][:200] if response.text.strip() else ""

@@ -4,11 +4,12 @@ The model doesn't need 240 data points; it needs: what is it now, what was it, w
 So each series becomes first / last / min / max, a trend, and when it first crossed a threshold.
 """
 
+import math
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from kirana_rca.tools.common import hhmm, window
+from kirana_rca.tools.common import WindowArgs, hhmm, window
 from kirana_rca.tools.context import ToolContext
 from kirana_rca.tools.models import ToolResult
 from kirana_rca.tools.sources.base import Series
@@ -16,15 +17,12 @@ from kirana_rca.tools.sources.base import Series
 _SHOW_SERIES = 10
 
 
-class QueryMetricsInput(BaseModel):
+class QueryMetricsInput(WindowArgs):
     promql: str = Field(
         description="A PromQL query, e.g. 'sum by (consumergroup) (kafka_consumergroup_lag)'."
     )
     threshold: float | None = Field(
         None, description="Optional: report when each series first went above this value."
-    )
-    minutes_back: int | None = Field(
-        None, ge=1, le=10080, description="Look back this many minutes. Default: the investigation's window."
     )
 
 
@@ -35,14 +33,20 @@ def query_metrics(ctx: ToolContext, args: QueryMetricsInput) -> ToolResult:
     Output: ToolResult: per series its labels, first, last, min, max, trend (up / down / flat),
             and (with a threshold) when it first went above it. Biggest series first.
     """
-    w = window(ctx, args.minutes_back)
+    w = window(ctx, args)
     # About 60 points per series whatever the window length (at least one per 15 s scrape).
     step = max(15, int((w.end - w.start).total_seconds() // 60))
     series = ctx.metrics.query_range(args.promql, w.start, w.end, step)
 
-    rows = [_summarize(s, args.threshold) for s in series if s.points]
+    # Prometheus returns NaN for "no value" (e.g. a latency quantile with no requests): drop those
+    # points; a series with no numbers left is reported in a note, not summarized as 0 or NaN.
+    numeric = [Series(s.labels, [(t, v) for t, v in s.points if math.isfinite(v)]) for s in series]
+    empty = sum(1 for s in numeric if not s.points)
+    rows = [_summarize(s, args.threshold) for s in numeric if s.points]
     rows.sort(key=lambda r: r["max"], reverse=True)
     notes = [f"window: {hhmm(w.start)} to {hhmm(w.end)}, step {step}s"]
+    if empty:
+        notes.append(f"{empty} series had no numeric values (NaN: e.g. no traffic) and are not shown")
     if len(rows) > _SHOW_SERIES:
         notes.append(f"{len(rows) - _SHOW_SERIES} smaller series not shown")
 

@@ -12,9 +12,12 @@ from kirana_rca.tools.sources.base import Alert, LogLine, Series, Span, TraceSum
 from kirana_rca.tools.sources.http import get_json
 
 
-def _client(base_url: str, auth: tuple[str, str] | None, timeout: float) -> httpx.Client:
-    """Input: base URL, optional basic auth, timeout in seconds. Output: a reusable HTTP client."""
-    return httpx.Client(base_url=base_url.rstrip("/"), auth=auth, timeout=timeout)
+def _client(
+    base_url: str, auth: tuple[str, str] | None, timeout: float, transport: httpx.BaseTransport | None
+) -> httpx.Client:
+    """Input: base URL, optional basic auth, timeout in seconds, optional transport (tests pass a
+    fake one that returns recorded responses). Output: a reusable HTTP client."""
+    return httpx.Client(base_url=base_url.rstrip("/"), auth=auth, timeout=timeout, transport=transport)
 
 
 def _ns(t: datetime) -> int:
@@ -30,8 +33,14 @@ def _from_ns(value: str | int) -> datetime:
 class LokiLogSource:
     """LogSource backed by Loki's HTTP API."""
 
-    def __init__(self, base_url: str, auth: tuple[str, str] | None, timeout: float) -> None:
-        self.http = _client(base_url, auth, timeout)
+    def __init__(
+        self,
+        base_url: str,
+        auth: tuple[str, str] | None,
+        timeout: float,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.http = _client(base_url, auth, timeout, transport)
 
     def query(self, logql: str, start: datetime, end: datetime, limit: int) -> list[LogLine]:
         """Input: LogQL, start / end, limit. Output: matching lines, newest first."""
@@ -54,8 +63,14 @@ class LokiLogSource:
 class PrometheusMetricSource:
     """MetricSource backed by Prometheus' HTTP API."""
 
-    def __init__(self, base_url: str, auth: tuple[str, str] | None, timeout: float) -> None:
-        self.http = _client(base_url, auth, timeout)
+    def __init__(
+        self,
+        base_url: str,
+        auth: tuple[str, str] | None,
+        timeout: float,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.http = _client(base_url, auth, timeout, transport)
 
     def query_range(self, promql: str, start: datetime, end: datetime, step_seconds: int) -> list[Series]:
         """Input: PromQL, start / end, step in seconds. Output: one Series per label set."""
@@ -100,8 +115,14 @@ class PrometheusMetricSource:
 class TempoTraceSource:
     """TraceSource backed by Tempo's HTTP API."""
 
-    def __init__(self, base_url: str, auth: tuple[str, str] | None, timeout: float) -> None:
-        self.http = _client(base_url, auth, timeout)
+    def __init__(
+        self,
+        base_url: str,
+        auth: tuple[str, str] | None,
+        timeout: float,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.http = _client(base_url, auth, timeout, transport)
 
     def search(self, traceql: str, start: datetime, end: datetime, limit: int) -> list[TraceSummary]:
         """Input: TraceQL, start / end, limit. Output: matching traces, newest first."""
@@ -126,13 +147,12 @@ class TempoTraceSource:
 
     def get_trace(self, trace_id: str) -> list[Span]:
         """Input: a trace id. Output: all its spans (empty when Tempo doesn't have it)."""
-        response = self.http.get(f"/api/v2/traces/{trace_id}")
-        if response.status_code == 404:
+        body = get_json(self.http, f"/api/v2/traces/{trace_id}", source="tempo", not_found_is_none=True)
+        if body is None:
             return []
-        response.raise_for_status()
         spans = []
         # OTLP JSON: resource (which service) → scope → spans.
-        for resource in response.json().get("trace", {}).get("resourceSpans", []):
+        for resource in body.get("trace", {}).get("resourceSpans", []):
             res_attrs = _attributes(resource.get("resource", {}).get("attributes", []))
             for scope in resource.get("scopeSpans", []):
                 for s in scope.get("spans", []):

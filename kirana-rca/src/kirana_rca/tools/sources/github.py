@@ -23,17 +23,23 @@ _MAX_PATCH_CHARS = 3000
 class GitHubCodeSource:
     """CodeSource for one GitHub repository."""
 
-    def __init__(self, repo: str, token: str | None, timeout: float) -> None:
-        """Input: repo ("owner/name"), optional token, timeout in seconds. Output: a ready source."""
+    def __init__(
+        self, repo: str, token: str | None, timeout: float, transport: httpx.BaseTransport | None = None
+    ) -> None:
+        """Input: repo ("owner/name"), optional token, timeout in seconds, optional transport (tests).
+        Output: a ready source."""
         self.repo = repo
         self.has_token = bool(token)
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        self.http = httpx.Client(base_url="https://api.github.com", headers=headers, timeout=timeout)
+        self.http = httpx.Client(
+            base_url="https://api.github.com", headers=headers, timeout=timeout, transport=transport
+        )
         # Caches: a commit, or the file tree at a SHA, never changes, so ask GitHub only once.
         self._commits: dict[str, Commit | None] = {}
         self._trees: dict[str, list[str]] = {}
+        self._runs: dict[str, list[CiRun]] = {}
 
     def commit(self, sha: str) -> Commit | None:
         """Input: a commit SHA. Output: the commit with its files and (cut) diffs, or None."""
@@ -73,9 +79,12 @@ class GitHubCodeSource:
         commit = self.commit(sha)
         if commit is None:
             return []
+        if commit.sha in self._runs:  # cached: without a token GitHub allows only 60 calls an hour
+            return self._runs[commit.sha]
         body = get_json(self.http, f"/repos/{self.repo}/actions/runs", {"head_sha": commit.sha}, "github")
         runs = []
-        for r in body.get("workflow_runs", [])[:5]:
+        # At most 3 runs: each costs one more call for its jobs (1 + 1 + 3 calls in total).
+        for r in body.get("workflow_runs", [])[:3]:
             # The jobs of a run show what really happened, e.g. a "test" job that was skipped.
             jobs_body = get_json(self.http, r["jobs_url"], source="github")
             jobs = [
@@ -93,6 +102,7 @@ class GitHubCodeSource:
                     jobs=jobs,
                 )
             )
+        self._runs[commit.sha] = runs
         return runs
 
     def read_file(self, path: str, ref: str) -> str | None:

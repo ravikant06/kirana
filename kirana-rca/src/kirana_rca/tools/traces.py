@@ -1,10 +1,11 @@
 """Tools that read traces: search_traces (find requests), get_trace (one request as a tree)."""
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from kirana_rca.tools.common import hhmm, window
+from kirana_rca.tools.common import WindowArgs, hhmm, window
 from kirana_rca.tools.context import ToolContext
 from kirana_rca.tools.models import ToolResult
 from kirana_rca.tools.sources.base import Span
@@ -12,10 +13,13 @@ from kirana_rca.tools.sources.base import Span
 # --- search_traces ----------------------------------------------------------------------------
 
 
-class SearchTracesInput(BaseModel):
+class SearchTracesInput(WindowArgs):
     service: str | None = Field(
-        None, description="A Kubernetes deployment name, e.g. 'backend-web', 'ai-api'."
+        None,
+        pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+        description="A Kubernetes deployment name, e.g. 'backend-web', 'ai-api'.",
     )
+
     errors_only: bool = Field(False, description="Only requests with an error (status error or HTTP 5xx).")
     min_duration_ms: int | None = Field(None, ge=1, description="Only requests slower than this.")
     span_name: str | None = Field(
@@ -23,9 +27,6 @@ class SearchTracesInput(BaseModel):
     )
     traceql: str | None = Field(
         None, description="Advanced: a full TraceQL query; overrides the fields above."
-    )
-    minutes_back: int | None = Field(
-        None, ge=1, le=10080, description="Look back this many minutes. Default: the investigation's window."
     )
 
 
@@ -35,7 +36,7 @@ def search_traces(ctx: ToolContext, args: SearchTracesInput) -> ToolResult:
     Input:  ctx, args (service, errors only, minimum duration, span name, or raw TraceQL, window).
     Output: ToolResult: matching traces (trace id, root service and span, start, duration).
     """
-    w = window(ctx, args.minutes_back)
+    w = window(ctx, args)
     query = args.traceql or _build_traceql(args)
     traces = ctx.traces.search(query, w.start, w.end, 20)
 
@@ -66,7 +67,7 @@ def _build_traceql(args: SearchTracesInput) -> str:
     """Input: the search fields. Output: one TraceQL span set, e.g.
     '{ resource.k8s.deployment.name = "backend-web" && (status = error || span.status =~ "5..") }'."""
     conditions = []
-    if args.service:
+    if args.service:  # already checked to be a plain Kubernetes name (pattern on the field)
         conditions.append(f'resource.k8s.deployment.name = "{args.service}"')
     if args.errors_only:
         # Handled 5xx are marked error since K10; span.status covers older spans too.
@@ -74,7 +75,9 @@ def _build_traceql(args: SearchTracesInput) -> str:
     if args.min_duration_ms:
         conditions.append(f"duration > {args.min_duration_ms}ms")
     if args.span_name:
-        conditions.append(f'name =~ ".*{args.span_name}.*"')
+        # The text is matched literally: escape regex characters, then quotes for the string.
+        literal = re.escape(args.span_name).replace("\\", "\\\\").replace('"', '\\"')
+        conditions.append(f'name =~ ".*{literal}.*"')
     return "{ " + (" && ".join(conditions) or "true") + " }"
 
 
