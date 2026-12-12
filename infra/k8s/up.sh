@@ -30,8 +30,9 @@ kubectl config use-context kind-kirana >/dev/null
 
 step "loading images into the nodes"
 docker build -q -t kirana-traffic:dev infra/traffic/ >/dev/null     # tiny, stdlib only (K4)
+docker build -q -t kirana-rca:dev kirana-rca/ >/dev/null            # the RCA agent (kirana-rca R0)
 for img in kirana-backend:dev kirana-frontend:dev kirana-ai:dev \
-           kirana-payment-mock:latest kirana-warehouse-mock:latest kirana-traffic:dev; do
+           kirana-payment-mock:latest kirana-warehouse-mock:latest kirana-traffic:dev kirana-rca:dev; do
   kind load docker-image "$img" --name kirana
 done
 
@@ -64,6 +65,7 @@ helm upgrade --install alloy-events grafana/alloy --version 1.16.0 -n observabil
 helm upgrade --install grafana grafana-community/grafana --version 14.7.1 -n observability \
   -f $O/grafana-values.yaml --wait --timeout 6m
 kubectl apply -f $O/grafana-route.yaml
+kubectl apply -f $O/otlp-route.yaml        # kirana-rca R0: spans from the Mac (http://localhost/otlp)
 # K7: metrics. Prometheus (+ kube-state-metrics), Kafka lag from the brokers, the dashboard as code.
 helm upgrade --install prometheus prometheus-community/prometheus --version 31.0.2 -n observability \
   -f $O/prometheus-values.yaml -f $O/alert-rules.yaml --wait --timeout 6m   # K9: alert rules
@@ -108,6 +110,18 @@ fi
 
 step "steady shopping traffic (K4)"
 kubectl apply -f $K/external/traffic.yaml
+
+step "RCA agent (kirana-rca R0): role + schema, read-only identity, migrations, check"
+R=kirana-rca/deploy/k8s
+docker exec -i kirana-postgres-1 psql -q -U kirana -d kirana < infra/seed/rca-schema.sql
+kubectl apply -f $R/namespace.yaml -f $R/rbac.yaml -f $R/config.yaml
+kubectl create secret generic rca-secrets -n rca --dry-run=client -o yaml \
+  --from-env-file=$R/rca-dev-secrets.env | kubectl apply -f -
+kubectl -n rca delete job rca-migrate rca-check --ignore-not-found
+kubectl apply -f $R/migrate-job.yaml
+kubectl -n rca wait --for=condition=complete job/rca-migrate --timeout=3m
+kubectl apply -f $R/check-job.yaml
+kubectl -n rca wait --for=condition=complete job/rca-check --timeout=3m || kubectl -n rca logs job/rca-check
 
 step "smoke test"
 for p in / /api/products /ai/health; do

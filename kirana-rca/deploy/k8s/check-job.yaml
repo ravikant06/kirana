@@ -1,0 +1,32 @@
+# `rca check` inside the cluster, as the agent's own identity (ServiceAccount rca-reader).
+# Proves that the in-cluster settings work and that the access is read-only from a real pod.
+#
+#   kubectl -n rca delete job rca-check --ignore-not-found && kubectl apply -f deploy/k8s/check-job.yaml
+#   kubectl -n rca wait --for=condition=complete job/rca-check --timeout=120s; kubectl -n rca logs job/rca-check
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rca-check
+  namespace: rca
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      serviceAccountName: rca-reader
+      restartPolicy: Never
+      containers:
+        - name: check
+          image: kirana-rca:dev
+          imagePullPolicy: IfNotPresent
+          args: ["check"]
+          envFrom:
+            - configMapRef: { name: rca-config }
+            - secretRef: { name: rca-secrets }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }

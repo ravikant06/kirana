@@ -1,0 +1,17 @@
+# kirana-rca settings inside the cluster: the Services themselves, no Grafana proxy, no
+# impersonation (the pod runs as rca-reader). Same names as .env.example; see core/settings.py.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rca-config
+  namespace: rca
+data:
+  RCA_ENV: cluster
+  RCA_LOG_FORMAT: ecs
+  PROMETHEUS_URL: http://prometheus-server.observability
+  LOKI_URL: http://loki.observability:3100
+  TEMPO_URL: http://tempo.observability:3200
+  KUBE_CONTEXT: ""
+  KUBE_IMPERSONATE: ""
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://alloy-traces.observability:4318/v1/traces
+  RCA_MODEL: google_genai:gemini-3.5-flash

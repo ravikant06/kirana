@@ -1,0 +1,5 @@
+# kirana-rca's own namespace: the agent, its MCP server and its jobs live here, apart from the shop.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rca

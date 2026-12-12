@@ -1,0 +1,29 @@
+# Git hooks (kirana-rca R0): run on `git commit` for files under kirana-rca/.
+# Local hooks call the tools pinned in kirana-rca/uv.lock, so hooks and CI use the same versions.
+#   cd kirana-rca && make setup     (installs the hooks)
+repos:
+  - repo: local
+    hooks:
+      - id: rca-ruff
+        name: ruff (kirana-rca)
+        entry: uv run --project kirana-rca ruff check --fix
+        language: system
+        types: [python]
+        files: ^kirana-rca/
+      - id: rca-ruff-format
+        name: ruff format (kirana-rca)
+        entry: uv run --project kirana-rca ruff format
+        language: system
+        types: [python]
+        files: ^kirana-rca/
+      - id: rca-mypy
+        name: mypy (kirana-rca)
+        entry: bash -c 'cd kirana-rca && uv run mypy'
+        language: system
+        pass_filenames: false
+        files: ^kirana-rca/src/
+      - id: no-env-files
+        name: no .env files committed
+        entry: .env files hold secrets and must not be committed
+        language: fail
+        files: (^|/)\.env$

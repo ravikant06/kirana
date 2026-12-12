@@ -151,6 +151,14 @@ Do not add caching, locking, retries, messaging, indexes beyond the schema, or n
 infrastructure before the stage that introduces it. Some gaps are deliberate: they
 are the problems later stages solve.
 
+## RCA agent (Phase 2: `kirana-rca/`)
+
+The root-cause analysis agent, a separate Python project with its own plan:
+`kirana-rca/docs/PLAN.md` (decided vs open, production standard, phases R0–R7) and one plan per
+phase in `kirana-rca/docs/phases/`. Each phase plan is written and confirmed by Ravi before code.
+R0 (foundations) done. It reads Kirana only through its evidence tools (read-only identity
+`rca-reader`, schema `rca`), never the shop's tables.
+
 ## AI track (parallel, separate plan)
 
 `kirana-ai/` is the AI assistant, a separate Python service with its own phases in

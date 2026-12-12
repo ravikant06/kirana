@@ -1,0 +1,55 @@
+# The agent's Kubernetes identity: READ-ONLY, and tested to be (`rca check`).
+#
+# - get / list / watch on what an on-call engineer looks at; nothing else.
+# - No Secrets at all (not even names, for now: revisited in R1 for get_changes).
+# - No create / update / patch / delete on anything.
+# - No pods/exec, no pods/portforward, no pods/log (logs come from Loki, kept after a pod is gone).
+#
+# Pods use this ServiceAccount directly. From the Mac the CLI uses the person's kubeconfig and
+# impersonates this account (KUBE_IMPERSONATE), so it runs with these rights even for an admin.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rca-reader
+  namespace: rca
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rca-reader
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints, events, configmaps, nodes, namespaces,
+                persistentvolumeclaims, persistentvolumes, replicationcontrollers]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rca-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rca-reader
+subjects:
+  - kind: ServiceAccount
+    name: rca-reader
+    namespace: rca

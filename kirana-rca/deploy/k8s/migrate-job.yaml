@@ -1,0 +1,29 @@
+# Alembic migrations for schema rca, run from the same image before the agent starts (up.sh).
+# A Job, not a step inside the app: one runner, even when several replicas start at once.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rca-migrate
+  namespace: rca
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      serviceAccountName: rca-reader
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: kirana-rca:dev
+          imagePullPolicy: IfNotPresent
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef: { name: rca-config }
+            - secretRef: { name: rca-secrets }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
