@@ -12,6 +12,7 @@ dependencies = [
     "opentelemetry-sdk>=1.46.1",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.4",
     "sqlalchemy>=2",
     "typer>=0.29.3",
 ]
@@ -35,6 +36,9 @@ extend-exclude = ["docs"]
 [tool.ruff.lint]
 # pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify, naming
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "N"]
+# Line length is the formatter's job; the long lines left are strings it can't split (messages,
+# descriptions for the model), which read better whole.
+ignore = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -59,4 +63,5 @@ dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
+    "types-pyyaml>=6.0.12.20261206",
 ]

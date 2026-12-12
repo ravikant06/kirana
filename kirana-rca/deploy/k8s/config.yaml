@@ -15,3 +15,7 @@ data:
   KUBE_IMPERSONATE: ""
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://alloy-traces.observability:4318/v1/traces
   RCA_MODEL: google_genai:gemini-3.5-flash
+  # No repo checkout in the pod: the catalog and runbooks come from GitHub (R1).
+  GITHUB_REPO: ravikant06/kirana
+  KNOWLEDGE_SOURCE: github
+  KNOWLEDGE_REF: stage-10-docker

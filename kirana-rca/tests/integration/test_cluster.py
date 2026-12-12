@@ -7,7 +7,8 @@ answers. Skipped in CI (no cluster there).
 import pytest
 
 from kirana_rca.core.settings import Settings
-from kirana_rca.health import _may, kube_api_client, run_all
+from kirana_rca.health import _may, run_all
+from kirana_rca.tools.sources.kubernetes import kube_api_client
 
 pytestmark = pytest.mark.integration
 

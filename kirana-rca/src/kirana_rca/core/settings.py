@@ -8,10 +8,24 @@ Secrets are `SecretStr`: printing the settings shows '**********', never the val
 """
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _default_repo_root() -> str:
+    """Where the repository checkout is, when running from it (on the Mac).
+
+    Input:  none.
+    Output: the repo root (the folder above kirana-rca/), or "" when this code isn't running from
+            a checkout (e.g. installed in the image, where the catalog comes from GitHub instead).
+    """
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "docs" / "service-catalog.yaml").exists():
+            return str(parent)
+    return ""
 
 
 class Settings(BaseSettings):
@@ -40,6 +54,24 @@ class Settings(BaseSettings):
     # agent runs with the read-only identity even though the person's kubeconfig is admin.
     kube_context: str = ""
     kube_impersonate: str = ""
+
+    # --- code and knowledge ------------------------------------------------------------------
+    # Code, commits and CI runs come from GitHub. Without a token: 60 requests an hour, and code
+    # search falls back to file-name search (GitHub's code search needs a token).
+    github_repo: str = "ravikant06/kirana"
+    github_token: SecretStr | None = None
+    # The service catalog and runbooks: read from the repo checkout ("files", on the Mac) or from
+    # GitHub at `knowledge_ref` ("github", in a pod, where there is no checkout).
+    knowledge_source: Literal["files", "github"] = "files"
+    knowledge_ref: str = "stage-10-docker"
+    # The repo checkout for knowledge_source=files. Default: the checkout this code runs from.
+    repo_root: str = Field(default_factory=lambda: _default_repo_root())
+
+    # --- tools --------------------------------------------------------------------------------
+    # Namespaces the tools look at by default (the shop and its external stand-ins).
+    namespaces: list[str] = ["kirana", "external"]
+    # Upper bound on one tool result, in characters (~4 characters per token): ~3k tokens.
+    tool_max_chars: int = 12000
 
     # --- telemetry ---------------------------------------------------------------------------
     # OTLP/HTTP traces endpoint (Alloy -> Tempo). Empty = tracing off.

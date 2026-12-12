@@ -11,12 +11,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
-from kubernetes import client, config
+from kubernetes import client
 from opentelemetry import trace
 from sqlalchemy import create_engine, text
 
 from kirana_rca.core import telemetry
 from kirana_rca.core.settings import Settings
+from kirana_rca.tools.sources.kubernetes import kube_api_client
 
 log = logging.getLogger(__name__)
 
@@ -93,27 +94,6 @@ def check_postgres(settings: Settings) -> CheckResult:
 
 
 # --- kubernetes -------------------------------------------------------------------------------
-
-
-def kube_api_client(settings: Settings) -> client.ApiClient:
-    """Build a Kubernetes API client with the agent's identity.
-
-    Input:  settings (KUBE_CONTEXT, KUBE_IMPERSONATE).
-    Output: an ApiClient. In a pod: the ServiceAccount's own token (in-cluster config).
-            On the Mac: the kubeconfig context, with every request sent as the read-only
-            ServiceAccount (the Impersonate-User header).
-    """
-    # Where do the credentials come from: a kubeconfig context (Mac) or the pod (cluster)?
-    if settings.kube_context:
-        config.load_kube_config(context=settings.kube_context)
-    else:
-        config.load_incluster_config()
-
-    api = client.ApiClient()
-    # Act as the read-only identity even if the kubeconfig belongs to an admin.
-    if settings.kube_impersonate:
-        api.set_default_header("Impersonate-User", settings.kube_impersonate)
-    return api
 
 
 def _may(api: client.ApiClient, verb: str, resource: str, subresource: str = "", group: str = "") -> bool:
