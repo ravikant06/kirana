@@ -40,6 +40,7 @@ simple and commented; the production quality comes from the practices, not from 
 | Area | What "done" includes |
 |---|---|
 | Code quality | `uv` + lockfile, ruff, type checks (mypy), pre-commit; CI runs lint, types, tests on every push |
+| Code style | simple code; a short comment on each logical step; every function's docstring says what it does, its input and its output, in short, simple language; enough logs (start / end of each node and tool, decisions and why, counts, durations, errors, with ids as fields; never secrets or full payloads) |
 | Configuration | typed settings from the environment (pydantic-settings); no address or secret in code |
 | Testing | unit tests with fake sources; graph tests with a fake LLM (deterministic); adapter tests against kind; a test that `tools/` imports no LangChain or MCP |
 | Evals | offline eval suite over the incident lab; **recorded tool outputs** so the suite also runs in CI without the cluster; a score gate on prompt or model changes |
