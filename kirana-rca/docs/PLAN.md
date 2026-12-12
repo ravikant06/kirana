@@ -26,12 +26,12 @@ simple and commented; the production quality comes from the practices, not from 
 | 11 | The model is configuration, not code: LangChain's `init_chat_model(RCA_MODEL)`. |
 | 12 | First model: Gemini (`google_genai:gemini-3.5-flash`, as kirana-ai); Claude compared in R2. |
 | 13 | The code lives in its own folder, `kirana-rca/`, in this repo (next to the lab, catalog and runbooks it uses), with its own CI workflow and image. |
+| 14 | Agent tracing in three layers: **Postgres is the system of record** (LangGraph checkpointer + investigations table + a `trace_steps` table written by a LangChain callback: every LLM and tool call with timing, tokens, cost; also the audit record); **OpenTelemetry spans to Tempo** (links the agent to Kirana's traces); **LangSmith** (hosted, free tier) as the viewer for debugging, comparing runs and evals. Kirana's data is synthetic, so sending it to LangSmith is fine; with real production data the viewer would be self-hosted (Langfuse or Phoenix). |
 
 ## Open (decided when the phase starts)
 
 | Item | Options | Leaning |
 |---|---|---|
-| Agent tracing (needed from R1 to debug) | LangSmith (hosted), Langfuse (self-hosted in kind), OpenTelemetry only | decide at R1 start |
 | Investigation queue (R5) | Postgres table with `SKIP LOCKED`, Kafka, Redis | Postgres |
 | Vector store (R4) | Qdrant (running), pgvector | decide in R4 |
 
@@ -47,7 +47,7 @@ simple and commented; the production quality comes from the practices, not from 
 | Guardrails | tool output marked as untrusted data in the prompt, secret redaction, input limits, structured output validated, budgets (steps, tokens, time, cost) |
 | Reliability | timeouts and retries with backoff on LLM and tool calls; model fallback; an investigation resumes after a crash (checkpointer); cancellation |
 | Persistence | Postgres: LangGraph checkpointer (short-term memory), store (long-term memory), investigations table (status, report, tokens, cost, prompt version); Alembic migrations |
-| Observability | OpenTelemetry spans per node, tool call and LLM call (GenAI conventions) into the existing Tempo; Prometheus metrics (investigations, duration, tokens, cost, tool errors); JSON logs to Loki; plus an LLM tracing tool (open item) |
+| Observability | OpenTelemetry spans per node, tool call and LLM call (GenAI conventions) into the existing Tempo; Prometheus metrics (investigations, duration, tokens, cost, tool errors); JSON logs to Loki; every step in Postgres (`trace_steps`); LangSmith for viewing runs (decision 14) |
 | Prompts | prompts in versioned files; the version recorded on every investigation and trace |
 | Security | read-only identity, no shell or exec tools, audit log of every tool call, approval enforced on the server |
 | Deployment | Docker image (one image, several commands); Kubernetes manifests in namespace `rca` with probes, limits, RBAC; GKE mapping documented |
@@ -58,7 +58,7 @@ simple and commented; the production quality comes from the practices, not from 
 | Phase | Build | Learn | Done when |
 |---|---|---|---|
 | **R0. Foundations** | project skeleton (layout below), uv, lint, types, pre-commit, CI workflow, settings, JSON logging, OpenTelemetry setup, Dockerfile, `rca` namespace + read-only RBAC, Postgres schema `rca` | production Python project setup | CI green on a small but real skeleton; the image runs in kind |
-| **R1. Tools + agent + CLI** | tools package with local adapters; LangGraph agent with a structured, cited report; budgets; Postgres checkpointer; investigation service; CLI; tracing | tool design, graphs, state, routing, tool calling, structured output, streaming, short-term memory | the agent finds the root cause of 3 lab incidents from the CLI, with cited evidence; graph tests pass with a fake LLM |
+| **R1. Tools + agent + CLI** | tools package with local adapters; LangGraph agent with a structured, cited report; budgets; Postgres checkpointer; investigation service; CLI; tracing (trace_steps callback, OTel, LangSmith) | tool design, graphs, state, routing, tool calling, structured output, streaming, short-term memory | the agent finds the root cause of 3 lab incidents from the CLI, with cited evidence; graph tests pass with a fake LLM |
 | R2. Evals | eval runner over the 15 incidents, live and from recorded outputs (CI); scorers: rules from the answer keys + LLM-as-judge with a rubric, the judge checked against hand grades; cost and time per run; model comparison | datasets, judges, regressions, eval-driven development | a score per model; CI fails when a change lowers it |
 | R3. MCP server | the same tools for Claude Code (streamable HTTP); runbooks as resources; an "investigate" prompt | MCP tools, resources, prompts, transports | Claude Code investigates an incident with them |
 | R4. RAG | ingestion pipeline (incremental, idempotent, versioned documents) for runbooks, architecture docs, past reports; chunking, embeddings, hybrid search, reranking, metadata filters, citations; retrieval evals (recall@k, MRR) on labelled questions | production RAG | retrieval metrics reported; R2's score shows whether RAG helps |
