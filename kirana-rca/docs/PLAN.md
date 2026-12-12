@@ -109,7 +109,7 @@ Each one judged against what this agent needs, not added for the list (decided w
 | **Build** | Tool-result cache per investigation | models repeat calls; a cache fixes looping properly instead of a prompt rule | R1 |
 | **Build** | Feedback | `rca feedback <id> up/down "comment"`: stored in Postgres and sent to LangSmith; runs marked down become candidate eval cases. Slack buttons in R6 | R2, R6 |
 | **Reject** | Multi-agent sub-investigations | our incidents have one cause and hypotheses depend on each other; one agent with ~15 tool calls handles it; sub-agents re-read context (cost, coordination). Would be justified with many independent expensive checks, several clusters, or investigations longer than one context | — |
-| **Reject** | Model routing (cheap model for summaries, strong for reasoning) | pays off at high volume; ours is a few investigations a day, so cost is dominated by nothing worth routing. The answer if asked: the model is per-node configuration, so routing is a setting once volume justifies it | — |
+| **Reject** | Model routing (cheap model for summaries, strong for reasoning) | pays off at high volume; ours is a few investigations a day, too few for the saving to matter. The answer if asked: the model is per-node configuration, so routing is a setting once volume justifies it | — |
 | **Reject** | Semantic cache | RCA answers depend on live state: yesterday's answer to "why is checkout failing?" is wrong today | — |
 | **Reject** | Prompt canary / A-B rollout | one user, nothing to split; the R2 eval gate does the job before release | — |
 | **Out of scope** | Fine-tuning | the knowledge changes daily (incidents, deploys, runbooks): RAG and memory, not weights | — |
