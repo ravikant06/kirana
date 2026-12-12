@@ -55,14 +55,22 @@ class Settings(BaseSettings):
 
     # Derived values ------------------------------------------------------------------------
     def basic_auth(self) -> tuple[str, str] | None:
-        """observability_basic_auth as (user, password) for httpx, or None."""
+        """Split OBSERVABILITY_BASIC_AUTH into the form httpx wants.
+
+        Input:  none (reads observability_basic_auth, e.g. "admin:kirana-grafana").
+        Output: ("admin", "kirana-grafana"), or None when not set.
+        """
         if self.observability_basic_auth is None:
             return None
         user, _, password = self.observability_basic_auth.get_secret_value().partition(":")
         return user, password
 
-    # Used by `rca check` to print what is configured without leaking secrets.
     def summary(self) -> dict[str, str]:
+        """What is configured, safe to print (no secrets). Used by `rca check`.
+
+        Input:  none.
+        Output: {"env": ..., "model": ..., "kube": context or "in-cluster", "as": impersonated identity}.
+        """
         return {
             "env": self.rca_env,
             "model": self.rca_model,
@@ -73,5 +81,9 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """The process's settings, read once. Tests call get_settings.cache_clear() to re-read."""
+    """The process's settings, read once and then reused.
+
+    Input:  none (environment variables and .env).
+    Output: the Settings object. Tests call get_settings.cache_clear() to read it again.
+    """
     return Settings()

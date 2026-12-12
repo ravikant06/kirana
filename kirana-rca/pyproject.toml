@@ -29,6 +29,8 @@ packages = ["src/kirana_rca"]
 [tool.ruff]
 line-length = 110
 target-version = "py312"
+# The code in docs/ is illustrative (plans, schemas): not formatted or linted.
+extend-exclude = ["docs"]
 
 [tool.ruff.lint]
 # pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify, naming

@@ -5,7 +5,7 @@ import logging
 
 from opentelemetry.sdk.trace import TracerProvider
 
-from kirana_rca.core.logging import EcsFormatter
+from kirana_rca.core.logging import EcsFormatter, TextFormatter
 
 
 def _line(message: str, **extra: object) -> dict[str, object]:
@@ -30,3 +30,11 @@ def test_line_carries_the_active_trace_id() -> None:
     with tracer.start_as_current_span("investigate") as span:
         line = _line("inside a span")
     assert line["trace.id"] == format(span.get_span_context().trace_id, "032x")
+
+
+def test_text_lines_show_the_extra_fields() -> None:
+    record = logging.LogRecord("kirana_rca.health", logging.INFO, __file__, 1, "check done", None, None)
+    record.check = "postgres"
+    record.ok = True
+    line = TextFormatter("%(levelname)s %(name)s: %(message)s").format(record)
+    assert line == "INFO kirana_rca.health: check done check=postgres ok=True"
